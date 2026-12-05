@@ -746,18 +746,23 @@ void GetAverageSupport(const btConvexShape* shape, const btVector3& localNormal,
 
 btTransform getLinkTransformFromCOW(const btCollisionObjectWrapper* cow)
 {
-  if (cow->m_parent != nullptr)
-  {
-    if (cow->m_parent->m_parent != nullptr)
-    {
-      assert(cow->m_parent->m_parent->m_parent == nullptr);
-      return cow->m_parent->m_parent->getWorldTransform();
-    }
-
-    return cow->m_parent->getWorldTransform();
-  }
+  // A CompoundMesh of Mesh nests two compounds, three under a link compound: walk to the root, the link
+  while (cow->m_parent != nullptr)
+    cow = cow->m_parent;
 
   return cow->getWorldTransform();
+}
+
+int getShapeIndexFromCOW(const btCollisionObjectWrapper* cow)
+{
+  if (cow->m_parent == nullptr)
+    return 0;
+
+  // The link's shapes are the children of the root compound; deeper indices are a mesh's triangles.
+  while (cow->m_parent->m_parent != nullptr)
+    cow = cow->m_parent;
+
+  return (cow->m_index < 0) ? 0 : cow->m_index;
 }
 
 bool needsCollisionCheck(const COW& cow1,
@@ -783,9 +788,9 @@ bool needsCollisionCheck(const COW& cow1,
 
 btScalar addDiscreteSingleResult(btManifoldPoint& cp,
                                  const btCollisionObjectWrapper* colObj0Wrap,
-                                 int index0,
+                                 int /*index0*/,
                                  const btCollisionObjectWrapper* colObj1Wrap,
-                                 int index1,
+                                 int /*index1*/,
                                  ContactTestData& collisions)
 {
   assert(dynamic_cast<const CollisionObjectWrapper*>(colObj0Wrap->getCollisionObject()) != nullptr);  // NOLINT
@@ -819,12 +824,12 @@ btScalar addDiscreteSingleResult(btManifoldPoint& cp,
   if (cd0->getCollisionGeometries().size() == 1)
     contact.shape_id[0] = 0;
   else
-    contact.shape_id[0] = (index0 < 0) ? 0 : index0;
+    contact.shape_id[0] = getShapeIndexFromCOW(colObj0Wrap);
 
   if (cd1->getCollisionGeometries().size() == 1)
     contact.shape_id[1] = 0;
   else
-    contact.shape_id[1] = (index1 < 0) ? 0 : index1;
+    contact.shape_id[1] = getShapeIndexFromCOW(colObj1Wrap);
 
   contact.subshape_id[0] = colObj0Wrap->m_index;
   contact.subshape_id[1] = colObj1Wrap->m_index;
@@ -926,9 +931,9 @@ void calculateContinuousData(ContactResult* col,
 
 btScalar addCastSingleResult(btManifoldPoint& cp,
                              const btCollisionObjectWrapper* colObj0Wrap,
-                             int index0,
+                             int /*index0*/,
                              const btCollisionObjectWrapper* colObj1Wrap,
-                             int index1,
+                             int /*index1*/,
                              ContactTestData& collisions)
 {
   assert(dynamic_cast<const CollisionObjectWrapper*>(colObj0Wrap->getCollisionObject()) != nullptr);  // NOLINT
@@ -962,12 +967,12 @@ btScalar addCastSingleResult(btManifoldPoint& cp,
   if (cd0->getCollisionGeometries().size() == 1)
     contact.shape_id[0] = 0;
   else
-    contact.shape_id[0] = (index0 < 0) ? 0 : index0;
+    contact.shape_id[0] = getShapeIndexFromCOW(colObj0Wrap);
 
   if (cd1->getCollisionGeometries().size() == 1)
     contact.shape_id[1] = 0;
   else
-    contact.shape_id[1] = (index1 < 0) ? 0 : index1;
+    contact.shape_id[1] = getShapeIndexFromCOW(colObj1Wrap);
 
   contact.subshape_id[0] = colObj0Wrap->m_index;
   contact.subshape_id[1] = colObj1Wrap->m_index;
@@ -1333,6 +1338,97 @@ bool CastCollisionCollector::needsCollision(btBroadphaseProxy* proxy0) const
              *cow_, *(static_cast<CollisionObjectWrapper*>(proxy0->m_clientObject)), collisions_.validator, verbose_);
 }
 
+namespace
+{
+std::string castShapeError(const tesseract::common::LinkId& link_id, const btCollisionShape& shape)
+{
+  return "Link '" + link_id.name() + "': Bullet cannot sweep a '" + shape.getName() +
+         "' shape; only convex shapes and compounds of them can be cast";
+}
+
+/**
+ * @brief Build the cast counterpart of a compound: each convex leaf, at any depth, becomes a cast hull at its child
+ * transform. A CompoundMesh of Mesh nests two compounds (the compound mesh, then each mesh's triangles), and three
+ * when the link itself is a compound (several shapes, or a shape pose).
+ * @param compound The compound of the collision object
+ * @param owner Takes ownership of every shape built
+ * @param link_id The link, named in the error for a leaf that cannot be cast
+ * @return The cast compound
+ */
+std::shared_ptr<btCompoundShape> makeCastCompound(btCompoundShape& compound,
+                                                  BulletCollisionShape& owner,
+                                                  const tesseract::common::LinkId& link_id)
+{
+  btTransform tf;
+  tf.setIdentity();
+
+  auto cast_compound =
+      std::make_shared<btCompoundShape>(BULLET_COMPOUND_USE_DYNAMIC_AABB, compound.getNumChildShapes());
+  for (int i = 0; i < compound.getNumChildShapes(); ++i)
+  {
+    btCollisionShape* child = compound.getChildShape(i);
+    if (btBroadphaseProxy::isConvex(child->getShapeType()))
+    {
+      auto* convex = static_cast<btConvexShape*>(child);           // NOLINT
+      assert(convex->getShapeType() != CUSTOM_CONVEX_SHAPE_TYPE);  // This checks if already a cast collision object
+
+      auto subshape = std::make_shared<CastHullShape>(convex, tf);
+      owner.children.push_back(subshape);
+      subshape->setMargin(BULLET_MARGIN);
+      cast_compound->addChildShape(compound.getChildTransform(i), subshape.get());
+    }
+    else if (btBroadphaseProxy::isCompound(child->getShapeType()))
+    {
+      std::shared_ptr<btCompoundShape> subshape =
+          makeCastCompound(*static_cast<btCompoundShape*>(child), owner, link_id);  // NOLINT
+      owner.children.push_back(subshape);
+      cast_compound->addChildShape(compound.getChildTransform(i), subshape.get());
+    }
+    else if (child->getShapeType() == STATIC_PLANE_PROXYTYPE)
+    {
+      // A plane is kept as is: it collides while the link is static, and sweeping the link raises.
+      cast_compound->addChildShape(compound.getChildTransform(i), child);
+    }
+    else
+    {
+      throw std::runtime_error(castShapeError(link_id, *child));
+    }
+  }
+
+  cast_compound->setMargin(BULLET_MARGIN);  // margin: compound. seems to
+                                            // have no effect when positive
+                                            // but has an effect when
+                                            // negative
+  return cast_compound;
+}
+
+/**
+ * @brief Sweep each cast hull of `compound`, at any depth, from `tf1` to `tf2` (the compound's world transforms),
+ * and refresh every level's child bounds bottom-up, so the compound collision algorithm's tree sees the swept hulls.
+ */
+void updateCastCompoundTransform(btCompoundShape& compound, const btTransform& tf1, const btTransform& tf2)
+{
+  for (int i = 0; i < compound.getNumChildShapes(); ++i)
+  {
+    btCollisionShape* child = compound.getChildShape(i);
+    const btTransform& local_tf = compound.getChildTransform(i);
+    if (btBroadphaseProxy::isConvex(child->getShapeType()))
+    {
+      assert(dynamic_cast<CastHullShape*>(child) != nullptr);
+      btTransform delta_tf = (tf1 * local_tf).inverseTimes(tf2 * local_tf);
+      static_cast<CastHullShape*>(child)->updateCastTransform(delta_tf);  // NOLINT
+    }
+    else
+    {
+      assert(dynamic_cast<btCompoundShape*>(child) != nullptr);
+      updateCastCompoundTransform(*static_cast<btCompoundShape*>(child), tf1 * local_tf, tf2 * local_tf);  // NOLINT
+    }
+    compound.updateChildTransform(i, local_tf, false);  // This is required to update the BVH tree
+  }
+  compound.recalculateLocalAabb();
+}
+}  // namespace
+
 COW::Ptr makeCastCollisionObject(const COW::Ptr& cow)
 {
   COW::Ptr new_cow = cow->clone();
@@ -1357,79 +1453,9 @@ COW::Ptr makeCastCollisionObject(const COW::Ptr& cow)
   {
     assert(dynamic_cast<btCompoundShape*>(new_cow->getCollisionShape()) != nullptr);
     auto* compound = static_cast<btCompoundShape*>(new_cow->getCollisionShape());  // NOLINT
-    auto new_compound =
-        std::make_shared<btCompoundShape>(BULLET_COMPOUND_USE_DYNAMIC_AABB, compound->getNumChildShapes());
 
     auto collision_shape = std::make_shared<BulletCollisionShape>();
-    collision_shape->top_level = new_compound;
-    collision_shape->children.reserve(static_cast<std::size_t>(compound->getNumChildShapes()));
-    for (int i = 0; i < compound->getNumChildShapes(); ++i)
-    {
-      if (btBroadphaseProxy::isConvex(compound->getChildShape(i)->getShapeType()))
-      {
-        auto* convex = static_cast<btConvexShape*>(compound->getChildShape(i));  // NOLINT
-        assert(convex->getShapeType() != CUSTOM_CONVEX_SHAPE_TYPE);  // This checks if already a cast collision object
-
-        btTransform geomTrans = compound->getChildTransform(i);
-
-        auto subshape = std::make_shared<CastHullShape>(convex, tf);
-        assert(subshape != nullptr);
-
-        collision_shape->children.push_back(subshape);
-        subshape->setMargin(BULLET_MARGIN);
-        new_compound->addChildShape(geomTrans, subshape.get());
-      }
-      else if (btBroadphaseProxy::isCompound(compound->getChildShape(i)->getShapeType()))
-      {
-        auto* second_compound = static_cast<btCompoundShape*>(compound->getChildShape(i));  // NOLINT
-        auto new_second_compound =
-            std::make_shared<btCompoundShape>(BULLET_COMPOUND_USE_DYNAMIC_AABB, second_compound->getNumChildShapes());
-
-        for (int j = 0; j < second_compound->getNumChildShapes(); ++j)
-        {
-          assert(!btBroadphaseProxy::isCompound(second_compound->getChildShape(j)->getShapeType()));
-          assert(dynamic_cast<btConvexShape*>(second_compound->getChildShape(j)) != nullptr);
-
-          auto* convex = static_cast<btConvexShape*>(second_compound->getChildShape(j));  // NOLINT
-          assert(convex->getShapeType() != CUSTOM_CONVEX_SHAPE_TYPE);  // This checks if already a cast collision object
-
-          btTransform geomTrans = second_compound->getChildTransform(j);
-
-          auto subshape = std::make_shared<CastHullShape>(convex, tf);
-          assert(subshape != nullptr);
-
-          collision_shape->children.push_back(subshape);
-          subshape->setMargin(BULLET_MARGIN);
-          new_second_compound->addChildShape(geomTrans, subshape.get());
-        }
-
-        btTransform geomTrans = compound->getChildTransform(i);
-
-        collision_shape->children.push_back(new_second_compound);
-        new_second_compound->setMargin(BULLET_MARGIN);  // margin: compound. seems to
-                                                        // have no effect when positive
-                                                        // but has an effect when
-                                                        // negative
-
-        new_compound->addChildShape(geomTrans, new_second_compound.get());
-      }
-      else if (compound->getChildShape(i)->getShapeType() == STATIC_PLANE_PROXYTYPE)
-      {
-        // A plane is kept as is: it collides while the link is static, and sweeping the link raises.
-        new_compound->addChildShape(compound->getChildTransform(i), compound->getChildShape(i));
-      }
-      else
-      {
-        throw std::runtime_error("Link '" + new_cow->getLinkId().name() +
-                                 "': I can only collision check convex shapes and compound shapes made of convex "
-                                 "shapes");
-      }
-    }
-
-    new_compound->setMargin(BULLET_MARGIN);  // margin: compound. seems to
-                                             // have no effect when positive
-                                             // but has an effect when
-                                             // negative
+    collision_shape->top_level = makeCastCompound(*compound, *collision_shape, new_cow->getLinkId());
     new_cow->manage(collision_shape);
     new_cow->setCollisionShape(collision_shape->top_level.get());
     new_cow->setWorldTransform(cow->getWorldTransform());
@@ -1437,8 +1463,7 @@ COW::Ptr makeCastCollisionObject(const COW::Ptr& cow)
   else if (new_cow->getCollisionShape()->getShapeType() != STATIC_PLANE_PROXYTYPE)
   {
     // A lone plane is kept as is, like a plane in a compound.
-    throw std::runtime_error("Link '" + new_cow->getLinkId().name() +
-                             "': I can only collision check convex shapes and compound shapes made of convex shapes");
+    throw std::runtime_error(castShapeError(new_cow->getLinkId(), *new_cow->getCollisionShape()));
   }
 
   return new_cow;
@@ -1458,6 +1483,25 @@ void checkSweepable(const COW& cast_cow)
   if (has_plane)
     throw std::runtime_error("Link '" + cast_cow.getLinkId().name() +
                              "': Bullet cannot sweep a PLANE geometry; set the link's transform without a cast");
+}
+
+void updateCastTransform(const COW::Ptr& cow, const btTransform& tf1, const btTransform& tf2)
+{
+  btCollisionShape* shape = cow->getCollisionShape();
+  if (btBroadphaseProxy::isConvex(shape->getShapeType()))
+  {
+    assert(dynamic_cast<CastHullShape*>(shape) != nullptr);
+    static_cast<CastHullShape*>(shape)->updateCastTransform(tf1.inverseTimes(tf2));  // NOLINT
+  }
+  else if (btBroadphaseProxy::isCompound(shape->getShapeType()))
+  {
+    assert(dynamic_cast<btCompoundShape*>(shape) != nullptr);
+    updateCastCompoundTransform(*static_cast<btCompoundShape*>(shape), tf1, tf2);  // NOLINT
+  }
+  else
+  {
+    throw std::runtime_error(castShapeError(cow->getLinkId(), *shape));
+  }
 }
 
 void updateBroadphaseAABB(const COW::Ptr& cow,

@@ -992,6 +992,28 @@ TEST(TesseractCollisionSignedDistanceFieldUnit, CastManagerRejects)  // NOLINT
   EXPECT_ANY_THROW(checker.addCollisionObject("sdf_link", 0, sdf_shapes, sdf_poses, true));  // NOLINT
 }
 
+TEST(TesseractCollisionSignedDistanceFieldUnit, CastManagerRejectsNestedNamingLink)  // NOLINT
+{
+  // An SDF at a shape pose sits inside the link's compound: the cast builder must still refuse it, name the link and
+  // the shape, and leave the link unregistered.
+  BulletCastBVHManager checker;
+  CollisionShapesConst sdf_shapes{ makeSphereSDF() };
+  tesseract::common::VectorIsometry3d sdf_poses{ Eigen::Isometry3d(Eigen::Translation3d(0.0, 0.0, 0.5)) };
+  try
+  {
+    checker.addCollisionObject("sdf_link", 0, sdf_shapes, sdf_poses, true);
+    ADD_FAILURE() << "a swept SDF was accepted";
+  }
+  catch (const std::runtime_error& e)
+  {
+    const std::string message = e.what();
+    EXPECT_NE(message.find("'sdf_link'"), std::string::npos) << message;
+    EXPECT_NE(message.find("cannot sweep"), std::string::npos) << message;
+  }
+  EXPECT_FALSE(checker.hasCollisionObject("sdf_link"));
+  EXPECT_TRUE(checker.getCollisionObjects().empty());
+}
+
 TEST(TesseractCollisionSignedDistanceFieldUnit, CreateShapePrimitiveBranches)  // NOLINT
 {
   using tesseract::collision::bullet_internal::createShapePrimitive;

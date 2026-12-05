@@ -200,11 +200,19 @@ void GetAverageSupport(const btConvexShape* shape,
 
 /**
  * @brief This transversus the parent tree to find the base object and return its world transform
- * This should be the links transform and it should only need to transverse twice at max.
+ * This is the link's transform, however deep the compounds nest.
  * @param cow Bullet collision object wrapper.
  * @return Transform of link in world coordinates
  */
 btTransform getLinkTransformFromCOW(const btCollisionObjectWrapper* cow);
+
+/**
+ * @brief The index of the link's shape a wrapper belongs to: the child of the root compound it descends from, however
+ * deep the compounds nest (a mesh's triangle index is not a shape index)
+ * @param cow Bullet collision object wrapper.
+ * @return The shape index, 0 when the link is not a compound
+ */
+int getShapeIndexFromCOW(const btCollisionObjectWrapper* cow);
 
 /**
  * @brief This is used to check if a collision check is required between the provided two collision objects
@@ -422,6 +430,13 @@ struct CastCollisionCollector : public btCollisionWorld::ContactResultCallback
   bool needsCollision(btBroadphaseProxy* proxy0) const override;
 };
 
+/**
+ * @brief Make the cast counterpart of a collision object: every convex shape, at any compound depth, becomes a cast
+ * hull; a plane is kept as is (see checkSweepable)
+ * @param cow The collision object
+ * @return The cast collision object
+ * @throws std::runtime_error naming the link when a shape is neither convex, a plane nor a compound of such shapes
+ */
 COW::Ptr makeCastCollisionObject(const COW::Ptr& cow);
 
 /**
@@ -432,6 +447,15 @@ COW::Ptr makeCastCollisionObject(const COW::Ptr& cow);
  * @param cast_cow The cast collision object about to be swept
  */
 void checkSweepable(const COW& cast_cow);
+
+/**
+ * @brief Sweep a cast collision object from world transform tf1 to tf2: update every cast hull, at any compound
+ * depth, and the compounds' child bounds
+ * @param cow A collision object made by makeCastCollisionObject
+ * @param tf1 The world transform at the start of the sweep
+ * @param tf2 The world transform at the end of the sweep
+ */
+void updateCastTransform(const COW::Ptr& cow, const btTransform& tf1, const btTransform& tf2);
 
 /**
  * @brief Update the Broadphase AABB for the input collision object
