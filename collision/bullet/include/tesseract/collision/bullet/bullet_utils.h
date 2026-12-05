@@ -425,6 +425,15 @@ struct CastCollisionCollector : public btCollisionWorld::ContactResultCallback
 COW::Ptr makeCastCollisionObject(const COW::Ptr& cow);
 
 /**
+ * @brief Throw, naming the link, if a cast collision object holds a shape that cannot be swept
+ *
+ * makeCastCollisionObject keeps a plane as is, so a static plane collides with swept shapes; a plane has no
+ * swept hull, so sweeping its link is refused before any transform changes.
+ * @param cast_cow The cast collision object about to be swept
+ */
+void checkSweepable(const COW& cast_cow);
+
+/**
  * @brief Update the Broadphase AABB for the input collision object
  * @param cow The collision objects
  * @param broadphase The bullet broadphase interface

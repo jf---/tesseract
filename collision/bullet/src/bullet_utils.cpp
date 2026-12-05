@@ -152,6 +152,18 @@ std::shared_ptr<BulletCollisionShape> createShapePrimitive(const tesseract::geom
   return std::make_shared<BulletCollisionShape>(std::make_shared<btCapsuleShapeZ>(radius, length));
 }
 
+std::shared_ptr<BulletCollisionShape> createShapePrimitive(const tesseract::geometry::Plane::ConstPtr& geom)
+{
+  // The plane normal.dot(x) == d with its coefficients normalized, as FCL reads Plane(a, b, c, d).
+  const Eigen::Vector3d normal(geom->getA(), geom->getB(), geom->getC());
+  const double norm = normal.norm();
+  if (!std::isfinite(norm) || !std::isfinite(geom->getD()) || norm <= 0.0)
+    throw std::invalid_argument("Bullet planes need a finite, nonzero normal and a finite offset");
+
+  return std::make_shared<BulletCollisionShape>(std::make_shared<btStaticPlaneShape>(
+      convertEigenToBt(Eigen::Vector3d(normal / norm)), static_cast<btScalar>(geom->getD() / norm)));
+}
+
 std::shared_ptr<BulletCollisionShape> createShapePrimitive(const tesseract::geometry::Mesh::ConstPtr& geom)
 {
   int vertice_count = geom->getVertexCount();
@@ -426,22 +438,31 @@ std::shared_ptr<BulletCollisionShape> createShapePrimitive(const CollisionShapeC
       shape->top_level->setMargin(BULLET_MARGIN);
       break;
     }
+    case tesseract::geometry::GeometryType::PLANE:
+    {
+      // TesseractConvexPlaneAlgorithm reads the plane itself; a concave shape's margin is unused.
+      shape = createShapePrimitive(std::static_pointer_cast<const tesseract::geometry::Plane>(geom));
+      break;
+    }
     case tesseract::geometry::GeometryType::MESH:
     {
       shape = createShapePrimitive(std::static_pointer_cast<const tesseract::geometry::Mesh>(geom));
-      shape->top_level->setMargin(BULLET_MARGIN);
+      if (shape != nullptr)
+        shape->top_level->setMargin(BULLET_MARGIN);
       break;
     }
     case tesseract::geometry::GeometryType::CONVEX_MESH:
     {
       shape = createShapePrimitive(std::static_pointer_cast<const tesseract::geometry::ConvexMesh>(geom));
-      shape->top_level->setMargin(BULLET_MARGIN);
+      if (shape != nullptr)
+        shape->top_level->setMargin(BULLET_MARGIN);
       break;
     }
     case tesseract::geometry::GeometryType::OCTREE:
     {
       shape = createShapePrimitive(std::static_pointer_cast<const tesseract::geometry::Octree>(geom));
-      shape->top_level->setMargin(BULLET_MARGIN);
+      if (shape != nullptr)
+        shape->top_level->setMargin(BULLET_MARGIN);
       break;
     }
     case tesseract::geometry::GeometryType::COMPOUND_MESH:
@@ -505,9 +526,19 @@ CollisionObjectWrapper::CollisionObjectWrapper(tesseract::common::LinkId id,
   m_collisionFilterGroup = btBroadphaseProxy::KinematicFilter;
   m_collisionFilterMask = btBroadphaseProxy::StaticFilter | btBroadphaseProxy::KinematicFilter;
 
+  // A link added without one of its shapes would never report that shape's contacts: refuse it instead.
+  const auto requireShapePrimitive = [this](const CollisionShapeConstPtr& geom) {
+    std::shared_ptr<BulletCollisionShape> shape = createShapePrimitive(geom);
+    if (shape == nullptr)
+      throw std::runtime_error("Link '" + m_link_id.name() + "': Bullet cannot build a collision shape from its " +
+                               tesseract::geometry::GeometryTypeStrings.at(static_cast<std::size_t>(geom->getType())) +
+                               " geometry");
+    return shape;
+  };
+
   if (m_shapes.size() == 1 && m_shape_poses[0].matrix().isIdentity())
   {
-    std::shared_ptr<BulletCollisionShape> shape = createShapePrimitive(m_shapes[0]);
+    std::shared_ptr<BulletCollisionShape> shape = requireShapePrimitive(m_shapes[0]);
     manage(shape);
     setCollisionShape(shape->top_level.get());
   }
@@ -523,13 +554,10 @@ CollisionObjectWrapper::CollisionObjectWrapper(tesseract::common::LinkId id,
 
     for (std::size_t j = 0; j < m_shapes.size(); ++j)
     {
-      std::shared_ptr<BulletCollisionShape> subshape = createShapePrimitive(m_shapes[j]);
-      if (subshape != nullptr)
-      {
-        manage(subshape);
-        btTransform geomTrans = convertEigenToBt(m_shape_poses[j]);
-        compound->addChildShape(geomTrans, subshape->top_level.get());
-      }
+      std::shared_ptr<BulletCollisionShape> subshape = requireShapePrimitive(m_shapes[j]);
+      manage(subshape);
+      btTransform geomTrans = convertEigenToBt(m_shape_poses[j]);
+      compound->addChildShape(geomTrans, subshape->top_level.get());
     }
   }
 
@@ -826,6 +854,11 @@ void calculateContinuousData(ContactResult* col,
                              const btTransform& link_tf_inv,
                              size_t link_index)
 {
+  // makeCastCollisionObject keeps a plane as is and checkSweepable refuses to sweep it: like a static link's shape,
+  // it has no continuous data.
+  if (cow->getCollisionShape()->getShapeType() == STATIC_PLANE_PROXYTYPE)
+    return;
+
   assert(dynamic_cast<const CastHullShape*>(cow->getCollisionShape()) != nullptr);
   const auto* shape = static_cast<const CastHullShape*>(cow->getCollisionShape());
   assert(shape != nullptr);
@@ -1380,11 +1413,16 @@ COW::Ptr makeCastCollisionObject(const COW::Ptr& cow)
 
         new_compound->addChildShape(geomTrans, new_second_compound.get());
       }
+      else if (compound->getChildShape(i)->getShapeType() == STATIC_PLANE_PROXYTYPE)
+      {
+        // A plane is kept as is: it collides while the link is static, and sweeping the link raises.
+        new_compound->addChildShape(compound->getChildTransform(i), compound->getChildShape(i));
+      }
       else
       {
-        // LCOV_EXCL_START
-        throw std::runtime_error("I can only collision check convex shapes and compound shapes made of convex shapes");
-        // LCOV_EXCL_STOP
+        throw std::runtime_error("Link '" + new_cow->getLinkId().name() +
+                                 "': I can only collision check convex shapes and compound shapes made of convex "
+                                 "shapes");
       }
     }
 
@@ -1396,14 +1434,30 @@ COW::Ptr makeCastCollisionObject(const COW::Ptr& cow)
     new_cow->setCollisionShape(collision_shape->top_level.get());
     new_cow->setWorldTransform(cow->getWorldTransform());
   }
-  else
+  else if (new_cow->getCollisionShape()->getShapeType() != STATIC_PLANE_PROXYTYPE)
   {
-    // LCOV_EXCL_START
-    throw std::runtime_error("I can only collision check convex shapes and compound shapes made of convex shapes");
-    // LCOV_EXCL_STOP
+    // A lone plane is kept as is, like a plane in a compound.
+    throw std::runtime_error("Link '" + new_cow->getLinkId().name() +
+                             "': I can only collision check convex shapes and compound shapes made of convex shapes");
   }
 
   return new_cow;
+}
+
+void checkSweepable(const COW& cast_cow)
+{
+  const btCollisionShape* shape = cast_cow.getCollisionShape();
+  bool has_plane = (shape->getShapeType() == STATIC_PLANE_PROXYTYPE);
+  if (btBroadphaseProxy::isCompound(shape->getShapeType()))
+  {
+    const auto* compound = static_cast<const btCompoundShape*>(shape);
+    for (int i = 0; i < compound->getNumChildShapes() && !has_plane; ++i)
+      has_plane = (compound->getChildShape(i)->getShapeType() == STATIC_PLANE_PROXYTYPE);
+  }
+
+  if (has_plane)
+    throw std::runtime_error("Link '" + cast_cow.getLinkId().name() +
+                             "': Bullet cannot sweep a PLANE geometry; set the link's transform without a cast");
 }
 
 void updateBroadphaseAABB(const COW::Ptr& cow,
