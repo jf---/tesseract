@@ -461,6 +461,21 @@ bool processPlanePair(const CollisionObjectWrapper& cow1,
   processResult(cdata, contact, link_pair, security_margin, found);
   return cdata.done;
 }
+
+/// True when the bounding boxes of the two objects, without the contact distance updateAABB() adds, overlap: a
+/// necessary condition for the objects to overlap.
+bool boundsOverlap(const fcl::CollisionObjectd* o1, const fcl::CollisionObjectd* o2)
+{
+  auto bounds = [](const fcl::CollisionObjectd* o) {
+    fcl::AABBd aabb = o->getAABB();
+    const fcl::Vector3d delta =
+        fcl::Vector3d::Constant(static_cast<const FCLCollisionObjectWrapper*>(o)->getContactDistanceThreshold() / 2.0);
+    aabb.min_ += delta;
+    aabb.max_ -= delta;
+    return aabb;
+  };
+  return bounds(o1).overlap(bounds(o2));
+}
 }  // namespace
 
 void updateCollisionObjects(fcl::BroadPhaseCollisionManagerd& manager,
@@ -527,7 +542,9 @@ bool collisionCallback(fcl::CollisionObjectd* o1, fcl::CollisionObjectd* o2, voi
     contact.transform[1] = tf2;
     contact.type_id[0] = cd1->getTypeID();
     contact.type_id[1] = cd2->getTypeID();
-    contact.distance = -1.0 * fcl_contact.penetration_depth;
+    // Every contact of a collision result penetrates, but FCL's sign of its depth differs by pair: sphere-triangle
+    // (sphereTriangleIntersect) reports it negative, the other pairs positive.
+    contact.distance = -std::abs(fcl_contact.penetration_depth);
     contact.normal = fcl_contact.normal;
 
     const auto it = cdata->res->find(link_pair);
@@ -560,6 +577,17 @@ bool distanceCallback(fcl::CollisionObjectd* o1, fcl::CollisionObjectd* o2, void
 
   if (isPlane(o1) || isPlane(o2))
     return processPlanePair(*cd1, o1, *cd2, o2, link_pair, *cdata);
+
+  // FCL's distance to a triangle mesh is the least unsigned distance over its triangles: on overlap it is 0 or, for a
+  // sphere (sphereTriangleDistance), left unset, so it holds no penetration depth. An overlapping pair is answered by
+  // the collision query, which reports the depth of each contact.
+  if ((o1->getObjectType() == fcl::OT_BVH || o2->getObjectType() == fcl::OT_BVH) && boundsOverlap(o1, o2))
+  {
+    fcl::CollisionResultd overlap_result;
+    fcl::collide(o1, o2, fcl::CollisionRequestd(), overlap_result);
+    if (overlap_result.isCollision())
+      return collisionCallback(o1, o2, data);
+  }
 
   fcl::DistanceResultd fcl_result;
   fcl::DistanceRequestd fcl_request(true, true);
