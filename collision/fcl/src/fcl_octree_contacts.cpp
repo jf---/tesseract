@@ -574,6 +574,8 @@ bool forEachOctreePairPiece(const fcl::CollisionObjectd& object, const fcl::AABB
   piece.geometry = geometry.get();
   piece.transform = tf;
   piece.aabb = transformedAABB(geometry->aabb_local, tf);
+  // A sphere octree's leaf is a collision object of its own, which carries its leaf ordinal
+  piece.subshape_id = CollisionObjectWrapper::getSubshapeIndex(&object, -1);
   return piece.aabb.overlap(region) && visit(piece);
 }
 }  // namespace
