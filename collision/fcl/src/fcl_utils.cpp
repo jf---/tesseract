@@ -58,6 +58,7 @@ TESSERACT_COMMON_IGNORE_WARNINGS_POP
 #include <tesseract/common/logging.h>
 #include <tesseract/collision/fcl/fcl_utils.h>
 #include <tesseract/collision/fcl/fcl_collision_geometry_cache.h>
+#include <tesseract/collision/fcl/fcl_octree_contacts.h>
 #include <tesseract/collision/implicit_sdf_collision_solver.h>
 #include <tesseract/collision/plane_contact.h>
 #include <tesseract/geometry/geometries.h>
@@ -591,6 +592,9 @@ bool distanceCallback(fcl::CollisionObjectd* o1, fcl::CollisionObjectd* o2, void
 
   if (isPlane(o1) || isPlane(o2))
     return processPlanePair(*cd1, o1, *cd2, o2, link_pair, *cdata);
+
+  if (isOctreePair(o1, o2))
+    return processOctreePair(*cd1, o1, *cd2, o2, link_pair, *cdata);
 
   fcl::DistanceResultd fcl_result;
   fcl::DistanceRequestd fcl_request(true, true);
