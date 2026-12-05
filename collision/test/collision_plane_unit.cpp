@@ -1,6 +1,8 @@
 #include <tesseract/common/macros.h>
 TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 #include <gtest/gtest.h>
+#include <octomap/octomap.h>
+#include <map>
 TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
 #include <tesseract/collision/plane_contact.h>
@@ -63,30 +65,23 @@ ContactResultVector contacts(Manager& checker, double margin)
   return result_vector;
 }
 
-/**
- * @brief The one contact; its distance, normal and (unless @p check_points is false) nearest points are checked
- *
- * FCL's zero-margin path reports fcl::collide's single contact position as both nearest points, for every shape.
- */
-void checkPlaneContact(const ContactResultVector& result, double gap, double side, bool check_points = true)
+/** @brief The one contact; its distance, normal and nearest points are checked */
+void checkPlaneContact(const ContactResultVector& result, double gap, double side)
 {
   SCOPED_TRACE("gap " + std::to_string(gap) + ", side " + std::to_string(side));
   ASSERT_EQ(result.size(), 1);
   const ContactResult& contact = result.front();
   EXPECT_NEAR(contact.distance, gap, TOL);
   const std::size_t plane = (contact.link_ids[0] == "plane_link") ? 0 : 1;
-  if (check_points)
-  {
-    EXPECT_NEAR(contact.nearest_points[plane].z(), PLANE_Z, TOL);
-    EXPECT_NEAR(contact.nearest_points[1 - plane].z(), PLANE_Z + side * gap, TOL);
-  }
+  EXPECT_NEAR(contact.nearest_points[plane].z(), PLANE_Z, TOL);
+  EXPECT_NEAR(contact.nearest_points[1 - plane].z(), PLANE_Z + side * gap, TOL);
   // The normal points from link 0 to link 1: from the plane toward the probe's side when the plane is link 0.
   const double toward_probe = (plane == 0) ? side : -side;
   EXPECT_NEAR(contact.normal.z(), toward_probe, TOL);
 }
 
 /** @brief A sphere above (side +1) or below (side -1) the plane at gaps that hit, graze and miss it */
-void runDiscretePlaneTest(DiscreteContactManager& checker, bool zero_margin_points = true)
+void runDiscretePlaneTest(DiscreteContactManager& checker)
 {
   addLink(checker, "plane_link", makePlane());
   addLink(checker, "probe_link", std::make_shared<tesseract::geometry::Sphere>(PROBE_RADIUS));
@@ -104,7 +99,7 @@ void runDiscretePlaneTest(DiscreteContactManager& checker, bool zero_margin_poin
                                              translation(0.3, -0.2, PLANE_Z + (side * (PROBE_RADIUS + gap))));
       };
       place(OVERLAP_GAP);
-      checkPlaneContact(contacts(checker, 0.0), OVERLAP_GAP, side, zero_margin_points);
+      checkPlaneContact(contacts(checker, 0.0), OVERLAP_GAP, side);
       checkPlaneContact(contacts(checker, MARGIN), OVERLAP_GAP, side);
       place(NEAR_GAP);
       EXPECT_TRUE(contacts(checker, 0.0).empty());
@@ -133,6 +128,88 @@ void runDiscretePlaneBoxTest(DiscreteContactManager& checker)
   pose.translation() = Eigen::Vector3d(0, 0, PLANE_Z - (reach + OVERLAP_GAP));
   checker.setCollisionObjectsTransform("probe_link", pose);
   checkPlaneContact(contacts(checker, MARGIN), OVERLAP_GAP, -1.0);
+}
+
+/** @brief [m] Leaf size of the octree under test */
+const double OCTREE_RESOLUTION = 0.1;
+/**
+ * @brief [m] Height of the octree link's frame: off the leaf grid by less than MARGIN, so one layer of leaves crosses
+ * the plane, the layer above lies inside the margin and none touches it exactly (a tie at margin 0)
+ */
+const double OCTREE_LINK_Z = 0.013;
+
+/** @brief A 3 x 3 x 4 block of occupied cells spanning z 0.3 to 0.7 in its frame, across PLANE_Z */
+CollisionShapePtr makeOctree(tesseract::geometry::OctreeSubType sub_type)
+{
+  auto tree = std::make_shared<octomap::OcTree>(OCTREE_RESOLUTION);
+  for (const double x : { 0.05, 0.15, 0.25 })
+    for (const double y : { 0.05, 0.15, 0.25 })
+      for (const double z : { 0.35, 0.45, 0.55, 0.65 })
+        tree->updateNode(octomap::point3d(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)), true);
+  return std::make_shared<tesseract::geometry::Octree>(tree, sub_type);
+}
+
+/** @brief A contact of an octree leaf with the plane, oriented from the octree to the plane */
+struct LeafPlaneContact
+{
+  double distance;
+  Eigen::Vector3d normal;
+  Eigen::Vector3d point_on_leaf;
+  Eigen::Vector3d point_on_plane;
+};
+
+/** @brief The plane's ALL contacts with the octree at @p margin, by octree leaf (subshape id) */
+std::map<int, LeafPlaneContact> planeOctreeContacts(DiscreteContactManager& checker,
+                                                    tesseract::geometry::OctreeSubType sub_type,
+                                                    double margin)
+{
+  addLink(checker, "plane_link", makePlane());
+  addLink(checker, "octree_link", makeOctree(sub_type));
+  checker.setActiveCollisionObjects({ "octree_link" });
+  checker.setCollisionObjectsTransform("plane_link", translation(0, 0, PLANE_LINK_Z));
+  checker.setCollisionObjectsTransform("octree_link", translation(0, 0, OCTREE_LINK_Z));
+
+  std::map<int, LeafPlaneContact> leaves;
+  for (const ContactResult& contact : contacts(checker, margin))
+  {
+    const std::size_t octree = (contact.link_ids[0] == "octree_link") ? 0 : 1;
+    EXPECT_EQ(contact.subshape_id[1 - octree], -1);
+    const LeafPlaneContact leaf_contact{ contact.distance,
+                                         (octree == 0) ? contact.normal : Eigen::Vector3d(-contact.normal),
+                                         contact.nearest_points[octree],
+                                         contact.nearest_points[1 - octree] };
+    EXPECT_TRUE(leaves.emplace(contact.subshape_id[octree], leaf_contact).second)
+        << "leaf " << contact.subshape_id[octree] << " reported twice";
+  }
+  return leaves;
+}
+
+/**
+ * @brief FCL reports a plane's contact with each octree leaf Bullet reports, named by the leaf's ordinal, at the same
+ * distance, points and normal, at margin 0 and above it
+ */
+void runPlaneOctreeLeafContactsTest(tesseract::geometry::OctreeSubType sub_type)
+{
+  for (const double margin : { 0.0, MARGIN })
+  {
+    SCOPED_TRACE("margin " + std::to_string(margin));
+    BulletDiscreteBVHManager bullet_checker;
+    FCLDiscreteBVHManager fcl_checker;
+    const std::map<int, LeafPlaneContact> bullet_leaves = planeOctreeContacts(bullet_checker, sub_type, margin);
+    const std::map<int, LeafPlaneContact> fcl_leaves = planeOctreeContacts(fcl_checker, sub_type, margin);
+
+    ASSERT_GT(bullet_leaves.size(), 1);
+    ASSERT_EQ(fcl_leaves.size(), bullet_leaves.size());
+    for (const auto& [leaf, bullet_contact] : bullet_leaves)
+    {
+      ASSERT_EQ(fcl_leaves.count(leaf), 1) << "leaf " << leaf;
+      const LeafPlaneContact& fcl_contact = fcl_leaves.at(leaf);
+      EXPECT_NEAR(fcl_contact.distance, bullet_contact.distance, TOL) << "leaf " << leaf;
+      EXPECT_TRUE(fcl_contact.normal.isApprox(bullet_contact.normal, TOL)) << "leaf " << leaf;
+      EXPECT_NEAR(fcl_contact.point_on_leaf.z(), bullet_contact.point_on_leaf.z(), TOL) << "leaf " << leaf;
+      EXPECT_NEAR(fcl_contact.point_on_plane.z(), bullet_contact.point_on_plane.z(), TOL) << "leaf " << leaf;
+    }
+  }
 }
 
 /** @brief A 0.5 m sphere as a signed distance field sampled over [-1, 1]^3, as collision_signed_distance_field_unit */
@@ -285,7 +362,7 @@ TEST(TesseractPlaneContactUnit, BulletDiscreteSimplePlane)  // NOLINT
 TEST(TesseractPlaneContactUnit, FCLDiscreteBVHPlane)  // NOLINT
 {
   FCLDiscreteBVHManager checker;
-  runDiscretePlaneTest(checker, false);
+  runDiscretePlaneTest(checker);
 }
 
 TEST(TesseractPlaneContactUnit, BulletDiscreteBVHPlaneBox)  // NOLINT
@@ -304,6 +381,18 @@ TEST(TesseractPlaneContactUnit, FCLDiscreteBVHPlaneBox)  // NOLINT
 {
   FCLDiscreteBVHManager checker;
   runDiscretePlaneBoxTest(checker);
+}
+
+/** @brief A box octree's leaves against a plane: FCL named the octree by a node offset at margin 0, not at all above */
+TEST(TesseractPlaneContactUnit, FCLDiscreteBVHPlaneOctreeLeafContacts)  // NOLINT
+{
+  runPlaneOctreeLeafContactsTest(tesseract::geometry::OctreeSubType::BOX);
+}
+
+/** @brief A sphere octree's leaves against a plane: FCL named no leaf above margin 0 */
+TEST(TesseractPlaneContactUnit, FCLDiscreteBVHPlaneSphereOctreeLeafContacts)  // NOLINT
+{
+  runPlaneOctreeLeafContactsTest(tesseract::geometry::OctreeSubType::SPHERE_INSIDE);
 }
 
 TEST(TesseractPlaneContactUnit, BulletDiscreteBVHPlanePlane)  // NOLINT

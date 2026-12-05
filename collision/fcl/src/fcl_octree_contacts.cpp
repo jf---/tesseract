@@ -17,6 +17,7 @@ TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 #include <fcl/geometry/octree/octree-inl.h>
 #include <fcl/geometry/shape/box-inl.h>
 #include <fcl/geometry/shape/convex-inl.h>
+#include <fcl/geometry/shape/plane-inl.h>
 #include <fcl/narrowphase/detail/gjk_solver_libccd-inl.h>
 #include <array>
 #include <cmath>
@@ -30,6 +31,7 @@ TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
 #include <tesseract/collision/fcl/fcl_octree_contacts.h>
+#include <tesseract/collision/plane_contact.h>
 
 namespace tesseract::collision::fcl_internal
 {
@@ -418,11 +420,48 @@ public:
   {
     // Cull in the octree's frame, against the region's AABB there, then check each leaf's own world AABB
     const fcl::AABBd local_region = transformedAABB(region, tf.inverse());
+    return walk(
+        tf,
+        [&](const fcl::AABBd& aabb) { return aabb.overlap(local_region); },
+        [&](const OctreePairPiece& piece) { return piece.aabb.overlap(region) && visit(piece); });
+  }
+
+  /**
+   * @brief Call @p visit(piece) for every leaf that may lie within @p margin of the plane normal.dot(x) == offset (in
+   * the world frame), on either side; stop when it returns true
+   */
+  template <typename Visit>
+  bool queryNearPlane(const Eigen::Isometry3d& tf,
+                      const Eigen::Vector3d& normal,
+                      double offset,
+                      double margin,
+                      Visit&& visit) const
+  {
+    // Cull in the octree's frame: a node whose AABB lies farther than the margin from the plane holds no such leaf
+    const Eigen::Vector3d local_normal = tf.linear().transpose() * normal;
+    const double local_offset = offset - normal.dot(tf.translation());
+    return walk(
+        tf,
+        [&](const fcl::AABBd& aabb) {
+          const double radius = local_normal.cwiseAbs().dot(0.5 * (aabb.max_ - aabb.min_));
+          return std::abs(local_normal.dot(aabb.center()) - local_offset) - radius <= margin;
+        },
+        visit);
+  }
+
+private:
+  /**
+   * @brief Call @p visit(piece) for every leaf in a subtree whose node AABB (in the octree's frame) @p near accepts;
+   * stop when it returns true
+   */
+  template <typename Near, typename Visit>
+  bool walk(const Eigen::Isometry3d& tf, Near&& near, Visit&& visit) const
+  {
     std::size_t i = 0;
     while (i < nodes_.size())
     {
       const Node& node = nodes_[i];
-      if (!node.aabb.overlap(local_region))
+      if (!near(node.aabb))
       {
         i = node.skip;
         continue;
@@ -434,7 +473,7 @@ public:
         piece.transform = tf * Eigen::Translation3d(node.aabb.center());
         piece.aabb = transformedAABB(node.aabb, tf);
         piece.subshape_id = node.leaf;
-        if (piece.aabb.overlap(region) && visit(piece))
+        if (visit(piece))
           return true;
       }
       ++i;
@@ -442,7 +481,6 @@ public:
     return false;
   }
 
-private:
   struct Node
   {
     fcl::AABBd aabb;        /**< @brief In the octree's frame */
@@ -578,6 +616,71 @@ bool forEachOctreePairPiece(const fcl::CollisionObjectd& object, const fcl::AABB
   piece.subshape_id = CollisionObjectWrapper::getSubshapeIndex(&object, -1);
   return piece.aabb.overlap(region) && visit(piece);
 }
+
+bool isPlane(const fcl::CollisionObjectd& object)
+{
+  return object.collisionGeometry()->getNodeType() == fcl::GEOM_PLANE;
+}
+
+/**
+ * @brief An octree against a plane: the two-sided plane contact of each leaf, from the leaf box's extreme points along
+ * the plane normal (computePlaneContact, as for any shape against a plane; FCL's distance query has no plane support)
+ */
+bool processOctreePlanePair(const CollisionObjectWrapper& cow1,
+                            const fcl::CollisionObjectd* object1,
+                            const CollisionObjectWrapper& cow2,
+                            const fcl::CollisionObjectd* object2,
+                            const tesseract::common::LinkIdPair& link_pair,
+                            ContactTestData& cdata)
+{
+  const bool plane_first = isPlane(*object1);
+  const fcl::CollisionObjectd& plane_object = plane_first ? *object1 : *object2;
+  const fcl::CollisionObjectd& octree_object = plane_first ? *object2 : *object1;
+
+  const auto& plane = static_cast<const fcl::Planed&>(*plane_object.collisionGeometry());
+  const fcl::Transform3d& plane_tf = plane_object.getTransform();
+  const Eigen::Vector3d normal = plane_tf.linear() * plane.n;
+  const double offset = plane.d + normal.dot(plane_tf.translation());
+
+  const double security_margin = cdata.collision_margin_data.getCollisionMargin(link_pair);
+  const Eigen::Isometry3d& tf1 = cow1.getCollisionObjectsTransform();
+  const Eigen::Isometry3d& tf2 = cow2.getCollisionObjectsTransform();
+  const Eigen::Isometry3d tf1_inv = tf1.inverse();
+  const Eigen::Isometry3d tf2_inv = tf2.inverse();
+
+  return getOctreeLeafTree(octree_object.collisionGeometry())
+      ->queryNearPlane(octree_object.getTransform(), normal, offset, security_margin, [&](const OctreePairPiece& leaf) {
+        const auto& box = static_cast<const fcl::Boxd&>(*leaf.geometry);
+        const Eigen::Matrix3d& axes = leaf.transform.linear();
+        const Eigen::Vector3d sign = (axes.transpose() * normal).unaryExpr([](double v) { return v < 0 ? -1.0 : 1.0; });
+        const Eigen::Vector3d reach = axes * (0.5 * box.side).cwiseProduct(sign);
+        const PlaneContact plane_contact = computePlaneContact(
+            normal, offset, leaf.transform.translation() + reach, leaf.transform.translation() - reach);
+        if (plane_contact.distance > security_margin)
+          return false;
+
+        ContactResult contact;
+        contact.link_ids = { cow1.getLinkId(), cow2.getLinkId() };
+        contact.shape_id = { CollisionObjectWrapper::getShapeIndex(object1),
+                             CollisionObjectWrapper::getShapeIndex(object2) };
+        contact.subshape_id =
+            plane_first ? std::array<int, 2>{ -1, leaf.subshape_id } : std::array<int, 2>{ leaf.subshape_id, -1 };
+        contact.nearest_points =
+            plane_first ? std::array<Eigen::Vector3d, 2>{ plane_contact.point_on_plane, plane_contact.point_on_shape } :
+                          std::array<Eigen::Vector3d, 2>{ plane_contact.point_on_shape, plane_contact.point_on_plane };
+        contact.nearest_points_local = { tf1_inv * contact.nearest_points[0], tf2_inv * contact.nearest_points[1] };
+        contact.transform = { tf1, tf2 };
+        contact.type_id = { cow1.getTypeID(), cow2.getTypeID() };
+        contact.distance = plane_contact.distance;
+        // From link 0 toward link 1; computePlaneContact's normal points from the plane toward the leaf
+        contact.normal = plane_first ? plane_contact.normal : Eigen::Vector3d(-plane_contact.normal);
+
+        const auto it = cdata.res->find(link_pair);
+        const bool found = (it != cdata.res->end() && !it->second.empty());
+        processResult(cdata, contact, link_pair, security_margin, found);
+        return cdata.done;
+      });
+}
 }  // namespace
 
 bool isOctreePair(const fcl::CollisionObjectd* object1, const fcl::CollisionObjectd* object2)
@@ -593,6 +696,9 @@ bool processOctreePair(const CollisionObjectWrapper& cow1,
                        const tesseract::common::LinkIdPair& link_pair,
                        ContactTestData& cdata)
 {
+  if (isPlane(*object1) || isPlane(*object2))
+    return processOctreePlanePair(cow1, object1, cow2, object2, link_pair, cdata);
+
   const double security_margin = cdata.collision_margin_data.getCollisionMargin(link_pair);
   const Eigen::Isometry3d& tf1 = cow1.getCollisionObjectsTransform();
   const Eigen::Isometry3d& tf2 = cow2.getCollisionObjectsTransform();

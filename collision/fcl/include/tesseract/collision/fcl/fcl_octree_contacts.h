@@ -28,7 +28,11 @@ bool isOctreePair(const fcl::CollisionObjectd* object1, const fcl::CollisionObje
  * fcl::distance cannot be used on the whole octree: it returns one result per object pair; once a leaf penetrates, its
  * octree traversal prunes every other node (their AABB distance, zero, is not below the negative minimum); and its
  * signed-distance step re-runs fcl::collide with num_max_contacts = 1, which stops at the first penetrating leaf. So
- * CLOSEST got the first contact found, not the deepest, and ALL got one contact.
+ * CLOSEST got the first contact found, not the deepest, and ALL got one contact. Nor can fcl::collide, at margin 0: it
+ * names the octree's side of a contact by an offset between node pointers, not a leaf, and in the other object's slot
+ * when it takes the octree first.
+ *
+ * Against a plane, each leaf gets the two-sided plane contact any shape gets (computePlaneContact).
  *
  * A leaf's subshape id is its ordinal among the octree's occupied leaves in depth-first order, the index Bullet gives
  * it in its compound shape; a triangle's is its face index.
