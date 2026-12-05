@@ -77,12 +77,13 @@ struct convert<tesseract::collision::TesseractCollisionConfigurationInfo>
 
   static tesseract::common::PropertyTree schema()
   {
+    // A pool size of 0 makes btPoolAllocator's constructor write past its buffer, so the minimum is 1.
     // clang-format off
     return tesseract::common::PropertyTreeBuilder()
         .attribute(tesseract::common::property_attribute::TYPE, tesseract::common::property_type::CONTAINER)
         .boolean("share_pool_allocators").done()
-        .int32("max_persistent_manifold_pool_size").minimum(0).maximum(4096).done()
-        .int32("max_collision_algorithm_pool_size").minimum(0).maximum(4096).done()
+        .int32("max_persistent_manifold_pool_size").minimum(1).maximum(4096).done()
+        .int32("max_collision_algorithm_pool_size").minimum(1).maximum(4096).done()
         .int32("max_custom_collision_algorithm_element_size").minimum(0).maximum(4096).done()
         .boolean("use_epa_penetration_algorithm").done()
         .build();

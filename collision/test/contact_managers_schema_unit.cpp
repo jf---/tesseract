@@ -62,6 +62,25 @@ unknown: true)");
   }
 }
 
+/** btPoolAllocator's constructor writes past its buffer for a capacity of 0, so the schema must reject it */
+TEST(ContactManagersSchemaUnit, BulletFactoryRejectsEmptyPools)  // NOLINT
+{
+  const tesseract::collision::BulletDiscreteBVHManagerFactory factory;
+  for (const std::string key : { "max_persistent_manifold_pool_size", "max_collision_algorithm_pool_size" })
+  {
+    const YAML::Node config = YAML::Load(key + ": 0");
+    try
+    {
+      static_cast<void>(factory.create("empty_pool", config));
+      ADD_FAILURE() << "Expected schema validation to reject " << key << ": 0";
+    }
+    catch (const PropertyTreeValidationError& exception)
+    {
+      EXPECT_NE(std::string(exception.what()).find(key), std::string::npos);
+    }
+  }
+}
+
 TEST(ContactManagersSchemaUnit, ValidFullConfig)  // NOLINT
 {
   auto schema = YAML::convert<ContactManagersPluginInfo>::schema();
