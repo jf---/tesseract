@@ -410,7 +410,7 @@ std::pair<Eigen::Vector3d, Eigen::Vector3d> extremePoints(const fcl::CollisionOb
   return { tf * highest, tf * lowest };
 }
 
-/** @brief A pair with a plane, at a positive margin: the two-sided plane contact, reported like fcl::distance's */
+/** @brief A pair with a plane, at any margin: the two-sided plane contact, reported like fcl::distance's */
 bool processPlanePair(const CollisionObjectWrapper& cow1,
                       const fcl::CollisionObjectd* object1,
                       const CollisionObjectWrapper& cow2,
@@ -445,7 +445,9 @@ bool processPlanePair(const CollisionObjectWrapper& cow1,
   ContactResult contact;
   contact.link_ids = { cow1.getLinkId(), cow2.getLinkId() };
   contact.shape_id = { CollisionObjectWrapper::getShapeIndex(object1), CollisionObjectWrapper::getShapeIndex(object2) };
-  contact.subshape_id = { -1, -1 };
+  // A sphere octree's leaf is a collision object of its own, which carries its leaf ordinal
+  contact.subshape_id = { CollisionObjectWrapper::getSubshapeIndex(object1, -1),
+                          CollisionObjectWrapper::getSubshapeIndex(object2, -1) };
   contact.nearest_points =
       plane_first ? std::array<Eigen::Vector3d, 2>{ plane_contact.point_on_plane, plane_contact.point_on_shape } :
                     std::array<Eigen::Vector3d, 2>{ plane_contact.point_on_shape, plane_contact.point_on_plane };
@@ -506,6 +508,16 @@ bool collisionCallback(fcl::CollisionObjectd* o1, fcl::CollisionObjectd* o2, voi
 
   if (isImplicitSDFPair(*cd1, o1, *cd2, o2))
     return processImplicitSDFPair(*cd1, o1, *cd2, o2, link_pair, *cdata);
+
+  // fcl::collide names an octree's side of a contact by an offset between node pointers (in the other object's slot
+  // when it swaps the octree first), not by a leaf, and gives a touching leaf no normal; against a plane it reports one
+  // point for both shapes. Octree and plane pairs are reported as above margin 0, so a contact is the same at every
+  // margin.
+  if (isOctreePair(o1, o2))
+    return processOctreePair(*cd1, o1, *cd2, o2, link_pair, *cdata);
+
+  if (isPlane(o1) || isPlane(o2))
+    return processPlanePair(*cd1, o1, *cd2, o2, link_pair, *cdata);
 
   std::size_t num_contacts = (cdata->req.contact_limit > 0) ? static_cast<std::size_t>(cdata->req.contact_limit) :
                                                               std::numeric_limits<std::size_t>::max();
@@ -576,11 +588,11 @@ bool distanceCallback(fcl::CollisionObjectd* o1, fcl::CollisionObjectd* o2, void
   if (isImplicitSDFPair(*cd1, o1, *cd2, o2))
     return processImplicitSDFPair(*cd1, o1, *cd2, o2, link_pair, *cdata);
 
-  if (isPlane(o1) || isPlane(o2))
-    return processPlanePair(*cd1, o1, *cd2, o2, link_pair, *cdata);
-
   if (isOctreePair(o1, o2))
     return processOctreePair(*cd1, o1, *cd2, o2, link_pair, *cdata);
+
+  if (isPlane(o1) || isPlane(o2))
+    return processPlanePair(*cd1, o1, *cd2, o2, link_pair, *cdata);
 
   // FCL's distance to a triangle mesh is the least unsigned distance over its triangles: on overlap it is 0 or, for a
   // sphere (sphereTriangleDistance), left unset, so it holds no penetration depth. An overlapping pair is answered by
