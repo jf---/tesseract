@@ -532,8 +532,8 @@ bool collisionCallback(fcl::CollisionObjectd* o1, fcl::CollisionObjectd* o2, voi
     contact.link_ids[1] = cd2->getLinkId();
     contact.shape_id[0] = CollisionObjectWrapper::getShapeIndex(o1);
     contact.shape_id[1] = CollisionObjectWrapper::getShapeIndex(o2);
-    contact.subshape_id[0] = static_cast<int>(fcl_contact.b1);
-    contact.subshape_id[1] = static_cast<int>(fcl_contact.b2);
+    contact.subshape_id[0] = CollisionObjectWrapper::getSubshapeIndex(o1, static_cast<int>(fcl_contact.b1));
+    contact.subshape_id[1] = CollisionObjectWrapper::getSubshapeIndex(o2, static_cast<int>(fcl_contact.b2));
     contact.nearest_points[0] = fcl_contact.pos;
     contact.nearest_points[1] = fcl_contact.pos;
     contact.nearest_points_local[0] = tf1_inv * contact.nearest_points[0];
@@ -607,8 +607,8 @@ bool distanceCallback(fcl::CollisionObjectd* o1, fcl::CollisionObjectd* o2, void
   contact.link_ids[1] = cd2->getLinkId();
   contact.shape_id[0] = CollisionObjectWrapper::getShapeIndex(o1);
   contact.shape_id[1] = CollisionObjectWrapper::getShapeIndex(o2);
-  contact.subshape_id[0] = static_cast<int>(fcl_result.b1);
-  contact.subshape_id[1] = static_cast<int>(fcl_result.b2);
+  contact.subshape_id[0] = CollisionObjectWrapper::getSubshapeIndex(o1, static_cast<int>(fcl_result.b1));
+  contact.subshape_id[1] = CollisionObjectWrapper::getSubshapeIndex(o2, static_cast<int>(fcl_result.b2));
   contact.nearest_points[0] = fcl_result.nearest_points[0];
   contact.nearest_points[1] = fcl_result.nearest_points[1];
   contact.nearest_points_local[0] = tf1_inv * contact.nearest_points[0];
@@ -633,6 +633,28 @@ bool distanceCallback(fcl::CollisionObjectd* o1, fcl::CollisionObjectd* o2, void
   return cdata->done;
 }
 
+namespace
+{
+/// True for an octree whose leaves are collided as spheres, which the wrapper expands leaf by leaf.
+bool isSphereOctree(const tesseract::geometry::Geometry& geom)
+{
+  return geom.getType() == tesseract::geometry::GeometryType::OCTREE &&
+         static_cast<const tesseract::geometry::Octree&>(geom).getSubType() != tesseract::geometry::OctreeSubType::BOX;
+}
+
+/// The FCL shape for @p geom, or an exception naming the link: a link added with geometry FCL cannot build a
+/// shape from must not be registered without it, where it would never report a contact.
+CollisionGeometryPtr requireShapePrimitive(const tesseract::common::LinkId& id, const CollisionShapeConstPtr& geom)
+{
+  CollisionGeometryPtr shape = createShapePrimitive(geom);
+  if (shape == nullptr)
+    throw std::runtime_error("Link '" + id.name() + "': FCL cannot build a collision shape from its " +
+                             tesseract::geometry::GeometryTypeStrings.at(static_cast<std::size_t>(geom->getType())) +
+                             " geometry");
+  return shape;
+}
+}  // namespace
+
 CollisionObjectWrapper::CollisionObjectWrapper(tesseract::common::LinkId id,
                                                const int& type_id,
                                                CollisionShapesConst shapes,
@@ -656,42 +678,77 @@ CollisionObjectWrapper::CollisionObjectWrapper(tesseract::common::LinkId id,
     {
       const auto& meshes = std::static_pointer_cast<const tesseract::geometry::CompoundMesh>(shapes_[i])->getMeshes();
       for (const auto& mesh : meshes)
-      {
-        CollisionGeometryPtr subshape = createShapePrimitive(mesh);
-        if (subshape != nullptr)
-        {
-          collision_geometries_.push_back(subshape);
-          auto co = std::make_shared<FCLCollisionObjectWrapper>(subshape);
-          co->setUserData(this);
-          co->setShapeIndex(static_cast<int>(i));
-          co->setTransform(shape_poses_[i]);
-          co->updateAABB();
-          collision_objects_.push_back(co);
-          collision_objects_raw_.push_back(co.get());
-        }
-      }
+        addCollisionObject(i, requireShapePrimitive(link_id_, mesh), -1, Eigen::Vector3d::Zero());
+    }
+    else if (isSphereOctree(*shapes_[i]))
+    {
+      addSphereOctreeObjects(i);
     }
     else
     {
-      CollisionGeometryPtr subshape = createShapePrimitive(shapes_[i]);
-      if (subshape != nullptr)
-      {
-        collision_geometries_.push_back(subshape);
-        auto co = std::make_shared<FCLCollisionObjectWrapper>(subshape);
-        co->setUserData(this);
-        co->setShapeIndex(static_cast<int>(i));
-        co->setTransform(shape_poses_[i]);
-        co->updateAABB();
-        collision_objects_.push_back(co);
-        collision_objects_raw_.push_back(co.get());
-      }
+      addCollisionObject(i, requireShapePrimitive(link_id_, shapes_[i]), -1, Eigen::Vector3d::Zero());
     }
+  }
+}
+
+void CollisionObjectWrapper::addCollisionObject(std::size_t shape_index,
+                                                const CollisionGeometryPtr& geometry,
+                                                int subshape_index,
+                                                const Eigen::Vector3d& local_offset)
+{
+  collision_geometries_.push_back(geometry);
+  auto co = std::make_shared<FCLCollisionObjectWrapper>(geometry);
+  co->setUserData(this);
+  co->setShapeIndex(static_cast<int>(shape_index));
+  co->setSubshapeIndex(subshape_index);
+  co->setLocalOffset(local_offset);
+  Eigen::Isometry3d tf = shape_poses_[shape_index];
+  tf.translation() = tf * local_offset;
+  co->setTransform(tf);
+  co->updateAABB();
+  collision_objects_.push_back(co);
+  collision_objects_raw_.push_back(co.get());
+}
+
+void CollisionObjectWrapper::addSphereOctreeObjects(std::size_t shape_index)
+{
+  // FCL has no octree of spheres, so each occupied leaf becomes a sphere of its own, at the leaf's centre, with
+  // the radius and the leaf order of the Bullet backend (bullet_utils.cpp, createShapePrimitive for an Octree):
+  // half the leaf's edge inside it, half its face diagonal around it. The leaf ordinal is reported as the
+  // contact's subshape id, as Bullet reports its compound child.
+  const auto& geom = std::static_pointer_cast<const tesseract::geometry::Octree>(shapes_[shape_index]);
+  const octomap::OcTree& octree = *geom->getOctree();
+  const double occupancy_threshold = octree.getOccupancyThres();
+  const bool inside = (geom->getSubType() == tesseract::geometry::OctreeSubType::SPHERE_INSIDE);
+
+  // One sphere per tree depth: every leaf at a depth has the same size.
+  std::vector<std::shared_ptr<fcl::Sphered>> spheres(octree.getTreeDepth() + 1);
+  int leaf_index = 0;
+  for (auto it = octree.begin(static_cast<unsigned char>(octree.getTreeDepth())), end = octree.end(); it != end; ++it)
+  {
+    if (it->getOccupancy() < occupancy_threshold)
+      continue;
+
+    auto& sphere = spheres.at(it.getDepth());
+    if (sphere == nullptr)
+    {
+      const double half = it.getSize() / 2.0;
+      sphere = std::make_shared<fcl::Sphered>(inside ? half : std::sqrt(2.0 * half * half));
+      sphere->computeLocalAABB();
+    }
+    addCollisionObject(shape_index, sphere, leaf_index++, Eigen::Vector3d(it.getX(), it.getY(), it.getZ()));
   }
 }
 
 int CollisionObjectWrapper::getShapeIndex(const fcl::CollisionObjectd* co)
 {
   return static_cast<const FCLCollisionObjectWrapper*>(co)->getShapeIndex();
+}
+
+int CollisionObjectWrapper::getSubshapeIndex(const fcl::CollisionObjectd* co, int fcl_subshape)
+{
+  const int index = static_cast<const FCLCollisionObjectWrapper*>(co)->getSubshapeIndex();
+  return (index >= 0) ? index : fcl_subshape;
 }
 
 }  // namespace tesseract::collision::fcl_internal

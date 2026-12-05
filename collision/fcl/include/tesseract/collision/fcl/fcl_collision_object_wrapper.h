@@ -74,11 +74,48 @@ public:
    */
   int getShapeIndex() const;
 
+  /**
+   * @brief Set the primitive index reported as a contact's subshape id.
+   *
+   * Used when one geometry is expanded into several collision objects (a sphere octree's leaves), where
+   * FCL's own primitive id names nothing in the original geometry.
+   * @param index The primitive index in the original geometry.
+   */
+  void setSubshapeIndex(int index);
+
+  /**
+   * @brief Get the primitive index reported as a contact's subshape id.
+   * @return The primitive index, or -1 to report FCL's own.
+   */
+  int getSubshapeIndex() const;
+
+  /**
+   * @brief Set where this object sits in its geometry's frame.
+   *
+   * Zero unless one geometry is expanded into several collision objects at different places, such as the
+   * leaves of a sphere octree. The object's world transform is the link pose, then the geometry's pose, then
+   * this translation.
+   * @param offset The translation in the geometry's frame.
+   */
+  void setLocalOffset(const Eigen::Vector3d& offset);
+
+  /**
+   * @brief Get where this object sits in its geometry's frame (zero for most objects).
+   * @return The translation in the geometry's frame.
+   */
+  const Eigen::Vector3d& getLocalOffset() const;
+
 protected:
   double contact_distance_{ 0 }; /**< @brief The contact distance threshold. */
 
   /** @brief The shape index, which is the geometries index in the urdf. */
   int shape_index_{ -1 };
+
+  /** @brief The primitive index reported as a contact's subshape id, or -1 for FCL's own. */
+  int subshape_index_{ -1 };
+
+  /** @brief The translation of this object in its geometry's frame. */
+  Eigen::Vector3d local_offset_{ Eigen::Vector3d::Zero() };
 };
 
 }  // namespace tesseract::collision::fcl_internal
