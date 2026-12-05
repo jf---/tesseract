@@ -5,10 +5,13 @@ TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 #include <octomap/OcTree.h>
 TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
+#include <tesseract/collision/bullet/bullet_discrete_bvh_manager.h>
 #include <tesseract/collision/fcl/fcl_discrete_managers.h>
 #include <tesseract/collision/fcl/fcl_utils.h>
 #include <tesseract/geometry/geometries.h>
 #include <tesseract/common/types.h>
+
+#include <map>
 
 using namespace tesseract::collision;
 
@@ -19,6 +22,12 @@ constexpr double LEAF = 0.1;
 const tesseract::common::VectorVector3d LEAF_CENTRES{ Eigen::Vector3d(0.05, 0.05, 0.05),
                                                       Eigen::Vector3d(0.55, -0.25, 0.15) };
 constexpr double TOL = 1e-12;
+/// Gap [m] between each box leaf and the sphere leaf above it (the SPHERE_INSIDE radius is half the leaf edge), and a
+/// margin that holds it but not the 0.6 m between different leaves.
+constexpr double BOX_SPHERE_GAP = 0.02;
+constexpr double BOX_SPHERE_MARGIN = 0.05;
+/// Bullet's box-sphere distance carries its collision margin's rounding [m].
+constexpr double BULLET_TOL = 1e-4;
 
 std::shared_ptr<tesseract::geometry::Octree> makeSphereOctree(tesseract::geometry::OctreeSubType sub_type)
 {
@@ -144,6 +153,53 @@ TEST(FCLGeometrySupportUnit, SphereOctreeContactReportsTheLeafAsSubshape)  // NO
   }
   ASSERT_GE(ordinal, 0);
   EXPECT_EQ(contacts[0].subshape_id[octree_slot], ordinal);
+}
+
+namespace
+{
+/// The (box leaf, sphere leaf) subshape pairs and distances of a box octree and a sphere octree above it, at a margin.
+std::map<std::pair<int, int>, double> boxOctreeSphereOctreeContacts(DiscreteContactManager& checker)
+{
+  checker.addCollisionObject(
+      "box_link", 0, { makeSphereOctree(tesseract::geometry::OctreeSubType::BOX) }, { Eigen::Isometry3d::Identity() });
+  Eigen::Isometry3d sphere_pose = Eigen::Isometry3d::Identity();
+  sphere_pose.translation() = Eigen::Vector3d(0, 0, LEAF + BOX_SPHERE_GAP);
+  checker.addCollisionObject(
+      "sphere_link", 0, { makeSphereOctree(tesseract::geometry::OctreeSubType::SPHERE_INSIDE) }, { sphere_pose });
+  checker.setActiveCollisionObjects({ "box_link", "sphere_link" });
+  checker.setDefaultCollisionMargin(BOX_SPHERE_MARGIN);
+
+  ContactResultMap result;
+  checker.contactTest(result, ContactRequest(ContactTestType::ALL));
+  ContactResultVector contacts;
+  result.flattenMoveResults(contacts);
+  std::map<std::pair<int, int>, double> leaves;
+  for (const auto& c : contacts)
+  {
+    const std::size_t box_slot = (c.link_ids[0] == "box_link") ? 0 : 1;
+    leaves[{ c.subshape_id[box_slot], c.subshape_id[1 - box_slot] }] = c.distance;
+  }
+  return leaves;
+}
+}  // namespace
+
+TEST(FCLGeometrySupportUnit, BoxOctreeAgainstSphereOctreeReportsBothLeavesAsBulletDoes)  // NOLINT
+{
+  // A box octree goes through the octree leaf table, a sphere octree is one object per leaf: each contact must name
+  // the box leaf from the table and the sphere leaf from its object, the pairs Bullet reports.
+  BulletDiscreteBVHManager bullet;
+  FCLDiscreteBVHManager fcl;
+  const auto expected = boxOctreeSphereOctreeContacts(bullet);
+  const auto measured = boxOctreeSphereOctreeContacts(fcl);
+  ASSERT_EQ(expected.size(), LEAF_CENTRES.size());
+  ASSERT_EQ(measured.size(), expected.size());
+  for (const auto& [leaves, distance] : expected)
+  {
+    EXPECT_EQ(leaves.first, leaves.second);
+    EXPECT_NEAR(distance, BOX_SPHERE_GAP, BULLET_TOL);
+    ASSERT_EQ(measured.count(leaves), 1) << "leaf pair " << leaves.first << ", " << leaves.second;
+    EXPECT_NEAR(measured.at(leaves), BOX_SPHERE_GAP, TOL);
+  }
 }
 
 TEST(FCLGeometrySupportUnit, ManagerRefusesGeometryWithoutAnFCLShape)  // NOLINT
