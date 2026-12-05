@@ -59,6 +59,9 @@ TesseractCollisionConfigurationInfo::TesseractCollisionConfigurationInfo(bool cr
                                                                          bool share_pool_allocators)
   : share_pool_allocators_(share_pool_allocators)
 {
+  m_defaultMaxPersistentManifoldPoolSize = DEFAULT_POOL_SIZE;
+  m_defaultMaxCollisionAlgorithmPoolSize = DEFAULT_POOL_SIZE;
+
   if (create_pool_allocators)
     createPoolAllocators();
 }

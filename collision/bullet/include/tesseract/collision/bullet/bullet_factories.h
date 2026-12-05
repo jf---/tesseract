@@ -35,8 +35,10 @@ namespace tesseract::collision
  * The config and its parameters shown below are optional
  * The values shown below are the default that will be used.
  *
- * The current defaults will result in 7MB being allocated for every contact manager created.
- * If share_pool_allocators is set to true then this 7MB is shared between it and any clones created.
+ * The pools hold TesseractCollisionConfigurationInfo::DEFAULT_POOL_SIZE elements each by default; past that the
+ * dispatcher allocates from the heap. A size of 4096 (Bullet's default) allocates about 7MB for every contact manager
+ * created and for each of its clones. If share_pool_allocators is set to true then the pools are shared between a
+ * manager and any clones created.
  *
  * Example Yaml Config:
  *
@@ -45,8 +47,8 @@ namespace tesseract::collision
  *        class: BulletDiscreteBVHManagerFactory
  *        config:
  *          share_pool_allocators: false
- *          max_persistent_manifold_pool_size: 4096
- *          max_collision_algorithm_pool_size: 4096
+ *          max_persistent_manifold_pool_size: 1
+ *          max_collision_algorithm_pool_size: 1
  */
 class BulletDiscreteBVHManagerFactory : public DiscreteContactManagerFactory
 {
