@@ -280,7 +280,7 @@ SceneState KDLStateSolver::getRandomState() const
   Eigen::VectorXd rs = tesseract_common::generateRandomNumber(limits_.joint_limits);
   return getState(data_.active_joint_names, rs);  // NOLINT
 }
-
+/// DONE ///
 Eigen::MatrixXd KDLStateSolver::getJacobian(const Eigen::Ref<const Eigen::VectorXd>& joint_values,
                                             const std::string& link_name,
                                             const tesseract_common::TransformMap& /*floating_joint_values*/) const
@@ -288,24 +288,17 @@ Eigen::MatrixXd KDLStateSolver::getJacobian(const Eigen::Ref<const Eigen::Vector
   assert(joint_values.size() == data_.tree.getNrOfJoints());
   KDL::JntArray kdl_joint_vals = getKDLJntArray(data_.active_joint_names, joint_values);
   KDL::Jacobian kdl_jacobian;
-  if (calcJacobianHelper(kdl_jacobian, kdl_joint_vals, link_name))
-    return convert(kdl_jacobian, joint_qnr_);
-
-  throw std::runtime_error("KDLStateSolver: Failed to calculate jacobian.");
+  return calcJacobianHelper(kdl_joint_vals, link_name);
 }
-
+/// DONE ///
 Eigen::MatrixXd KDLStateSolver::getJacobian(const std::unordered_map<std::string, double>& joint_values,
                                             const std::string& link_name,
                                             const tesseract_common::TransformMap& /*floating_joint_values*/) const
 {
   KDL::JntArray kdl_joint_vals = getKDLJntArray(joint_values);
-  KDL::Jacobian kdl_jacobian;
-  if (calcJacobianHelper(kdl_jacobian, kdl_joint_vals, link_name))
-    return convert(kdl_jacobian, joint_qnr_);
-
-  throw std::runtime_error("KDLStateSolver: Failed to calculate jacobian.");
+  return calcJacobianHelper(kdl_joint_vals, link_name);
 }
-
+/// DONE ///
 Eigen::MatrixXd KDLStateSolver::getJacobian(const std::vector<std::string>& joint_names,
                                             const Eigen::Ref<const Eigen::VectorXd>& joint_values,
                                             const std::string& link_name,
@@ -313,10 +306,7 @@ Eigen::MatrixXd KDLStateSolver::getJacobian(const std::vector<std::string>& join
 {
   KDL::JntArray kdl_joint_vals = getKDLJntArray(joint_names, joint_values);
   KDL::Jacobian kdl_jacobian;
-  if (calcJacobianHelper(kdl_jacobian, kdl_joint_vals, link_name))
-    return convert(kdl_jacobian, joint_qnr_);
-
-  throw std::runtime_error("KDLStateSolver: Failed to calculate jacobian.");
+  return calcJacobianHelper(kdl_joint_vals, link_name);
 }
 /// DONE ///
 std::vector<std::string> KDLStateSolver::getJointNames() const { return data_.joint_names; }
@@ -368,8 +358,7 @@ Eigen::Isometry3d KDLStateSolver::getRelativeLinkTransform(const std::string& fr
 }
 /// DONE ///
 tesseract_common::KinematicLimits KDLStateSolver::getLimits() const { return limits_; }
-
-/// TODO ///
+/// DONE ///
 bool KDLStateSolver::processKDLData(const tesseract_scene_graph::SceneGraph& scene_graph)
 {
   current_state_ = SceneState();
@@ -379,8 +368,15 @@ bool KDLStateSolver::processKDLData(const tesseract_scene_graph::SceneGraph& sce
   limits_.velocity_limits.resize(static_cast<long int>(data_.tree.getNrOfJoints()), 2);
   limits_.acceleration_limits.resize(static_cast<long int>(data_.tree.getNrOfJoints()), 2);
   limits_.jerk_limits.resize(static_cast<long int>(data_.tree.getNrOfJoints()), 2);
-  joint_qnr_.resize(data_.tree.getNrOfJoints());
+  joint_qnr_.clear();
+  joint_qnr_.reserve(data_.tree.getNrOfJoints());
   joint_to_qnr_.clear();
+
+  data_.mimic_joint_names.clear();
+  mimic_joint_qnr_.clear();
+  mimic_joint_qnr_.reserve(data_.tree.getNrOfJoints());
+  mimic_joint_to_qnr_.clear();
+
   size_t j = 0;
   for (const auto& seg : data_.tree.getSegments())
   {
@@ -389,27 +385,40 @@ bool KDLStateSolver::processKDLData(const tesseract_scene_graph::SceneGraph& sce
     if (jnt.getType() == KDL::Joint::None)
       continue;
 
-    joint_to_qnr_.insert(std::make_pair(jnt.getName(), seg.second.q_nr));
+    if (std::find(data_.mimic_joint_names.begin(), data_.mimic_joint_names.end(), jnt.getName()) != data_.mimic_joint_names.end())
+    {
+      mimic_joint_to_qnr_.insert(std::make_pair(jnt.getName(), seg.second.q_nr));
+      current_state_.mimic_joints.insert(std::make_pair(jnt.getName(), 0.0));
+      mimic_joint_qnr_.push_back(static_cast<int>(seg.second.q_nr));
+      data_.mimic_joint_names.push_back(jnt.getName());
+    }
+    else
+    {
+      joint_to_qnr_.insert(std::make_pair(jnt.getName(), seg.second.q_nr));
+      current_state_.joints.insert(std::make_pair(jnt.getName(), 0.0));
+      joint_qnr_.push_back(static_cast<int>(seg.second.q_nr));
+      data_.active_joint_names[j] = jnt.getName();
+
+      // Store joint limits.
+      const auto& sj = scene_graph.getJoint(jnt.getName());
+      limits_.joint_limits(static_cast<long>(j), 0) = sj->limits->lower;
+      limits_.joint_limits(static_cast<long>(j), 1) = sj->limits->upper;
+      limits_.velocity_limits(static_cast<long>(j), 0) = -sj->limits->velocity;
+      limits_.velocity_limits(static_cast<long>(j), 1) = sj->limits->velocity;
+      limits_.acceleration_limits(static_cast<long>(j), 0) = -sj->limits->acceleration;
+      limits_.acceleration_limits(static_cast<long>(j), 1) = sj->limits->acceleration;
+      limits_.jerk_limits(static_cast<long>(j), 0) = -sj->limits->jerk;
+      limits_.jerk_limits(static_cast<long>(j), 1) = sj->limits->jerk;
+
+      j++;
+    }
+
     kdl_jnt_array_(seg.second.q_nr) = 0.0;
-    current_state_.joints.insert(std::make_pair(jnt.getName(), 0.0));
-    data_.active_joint_names[j] = jnt.getName();
-    joint_qnr_[j] = static_cast<int>(seg.second.q_nr);
-
-    // Store joint limits.
-    const auto& sj = scene_graph.getJoint(jnt.getName());
-    limits_.joint_limits(static_cast<long>(j), 0) = sj->limits->lower;
-    limits_.joint_limits(static_cast<long>(j), 1) = sj->limits->upper;
-    limits_.velocity_limits(static_cast<long>(j), 0) = -sj->limits->velocity;
-    limits_.velocity_limits(static_cast<long>(j), 1) = sj->limits->velocity;
-    limits_.acceleration_limits(static_cast<long>(j), 0) = -sj->limits->acceleration;
-    limits_.acceleration_limits(static_cast<long>(j), 1) = sj->limits->acceleration;
-    limits_.jerk_limits(static_cast<long>(j), 0) = -sj->limits->jerk;
-    limits_.jerk_limits(static_cast<long>(j), 1) = sj->limits->jerk;
-
-    j++;
   }
 
   jac_solver_ = std::make_unique<KDL::TreeJntToJacSolver>(data_.tree);
+
+  calculateMimicJointsHelper(current_state_);
 
   calculateTransforms(current_state_.link_transforms,
                       current_state_.joint_transforms,
@@ -547,20 +556,40 @@ void KDLStateSolver::calculateTransforms(tesseract_common::TransformMap& link_tr
   std::lock_guard<std::mutex> guard(mutex_);
   calculateTransformsHelper(link_transforms, q_in, it, parent_frame);  // NOLINT
 }
-
-/// TODO ///
-bool KDLStateSolver::calcJacobianHelper(KDL::Jacobian& jacobian,
-                                        const KDL::JntArray& kdl_joints,
-                                        const std::string& link_name) const
+/// DONE ///
+Eigen::MatrixXd KDLStateSolver::calcJacobianHelper(const KDL::JntArray& kdl_joints,
+                                                   const std::string& link_name) const
 {
-  jacobian.resize(static_cast<unsigned>(kdl_joints.data.size()));
-  if (jac_solver_->JntToJac(kdl_joints, jacobian, link_name) < 0)
+  // Calculate the initial jacobian
+  KDL::Jacobian kdl_jacobian;
+  kdl_jacobian.resize(static_cast<unsigned>(kdl_joints.data.size()));
+  if (jac_solver_->JntToJac(kdl_joints, kdl_jacobian, link_name) < 0)
   {
     CONSOLE_BRIDGE_logError("Failed to calculate jacobian");
-    return false;
+    throw std::runtime_error("KDLStateSolver: Failed to calculate jacobian.");
   }
 
-  return true;
+  // Convert to an Eigen::MatrixXd
+  Eigen::MatrixXd matrix(kdl_jacobian.rows(), joint_qnr_.size());
+
+  // Populate the columns for the primary joints
+  for (int j = 0; j < static_cast<int>(joint_qnr_.size()); ++j)
+  {
+    auto c = static_cast<unsigned>(joint_qnr_[static_cast<size_t>(j)]);
+    matrix.col(j) = kdl_jacobian.data.col(c);
+  }
+
+  // The columns in the jacobian representing the mimic joints need to be added to the columns
+  // representing the base joint for that mimic joint, scaled by the appropriate multiplier.
+  for (const std::pair<std::string, unsigned int>& m : mimic_joint_to_qnr_)
+  {
+    auto c = static_cast<unsigned>(m.second);
+    int base_jt_index = joint_to_qnr_.at(data_.mimic_infos.at(m.first)->joint_name);
+    double base_jt_multiplier = data_.mimic_infos.at(m.first)->multiplier;
+    matrix.col(base_jt_index) += kdl_jacobian.data.col(c) * base_jt_multiplier;
+  }
+
+  return matrix;
 }
 /// DONE ///
 KDL::JntArray KDLStateSolver::getKDLJntArray(const std::vector<std::string>& joint_names,

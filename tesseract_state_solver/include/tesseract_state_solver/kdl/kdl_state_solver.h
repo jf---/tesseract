@@ -171,7 +171,7 @@ private:
 
   bool calculateMimicJointsHelper(SceneState& state) const;
 
-  bool calcJacobianHelper(KDL::Jacobian& jacobian, const KDL::JntArray& kdl_joints, const std::string& link_name) const;
+  Eigen::MatrixXd calcJacobianHelper(const KDL::JntArray& kdl_joints, const std::string& link_name) const;
 
   /** @brief Get an updated kdl joint array */
   KDL::JntArray getKDLJntArray(const std::vector<std::string>& joint_names,
