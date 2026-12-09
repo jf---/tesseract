@@ -6,6 +6,7 @@ TESSERACT_COMMON_IGNORE_WARNINGS_POP
 #include <tesseract_state_solver/ofkt/ofkt_nodes.h>
 #include <tesseract_state_solver/ofkt/ofkt_state_solver.h>
 #include "state_solver_test_suite.h"
+#include "state_solver_mimic_test_suite.h"
 
 using namespace tesseract_scene_graph;
 
@@ -175,6 +176,91 @@ TEST(TesseractStateSolverUnit, OFKTGetJacobianUnit)  // NOLINT
 TEST(TesseractStateSolverUnit, OFKTSetFloatingJointStateUnit)  // NOLINT
 {
   test_suite::runSetFloatingJointStateTest<OFKTStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, KDLMimicJointNamesUnit)  // NOLINT
+{
+  test_suite::runMimicJointNamesTest<KDLStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, OFKTMimicJointNamesUnit)  // NOLINT
+{
+  test_suite::runMimicJointNamesTest<OFKTStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, KDLMimicInitialStateUnit)  // NOLINT
+{
+  test_suite::runMimicInitialStateTest<KDLStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, OFKTMimicInitialStateUnit)  // NOLINT
+{
+  test_suite::runMimicInitialStateTest<OFKTStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, KDLMimicSetStateUnit)  // NOLINT
+{
+  test_suite::runMimicSetStateTest<KDLStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, OFKTMimicSetStateUnit)  // NOLINT
+{
+  test_suite::runMimicSetStateTest<OFKTStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, KDLMimicGetStateUnit)  // NOLINT
+{
+  test_suite::runMimicGetStateTest<KDLStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, OFKTMimicGetStateUnit)  // NOLINT
+{
+  test_suite::runMimicGetStateTest<OFKTStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, KDLMimicNotSettableUnit)  // NOLINT
+{
+  test_suite::runMimicNotSettableTest<KDLStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, OFKTMimicNotSettableUnit)  // NOLINT
+{
+  test_suite::runMimicNotSettableTest<OFKTStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, KDLMimicRandomStateAndCloneUnit)  // NOLINT
+{
+  test_suite::runMimicRandomStateAndCloneTest<KDLStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, OFKTMimicRandomStateAndCloneUnit)  // NOLINT
+{
+  test_suite::runMimicRandomStateAndCloneTest<OFKTStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, KDLMimicJacobianUnit)  // NOLINT
+{
+  test_suite::runMimicJacobianTest<KDLStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, OFKTMimicJacobianUnit)  // NOLINT
+{
+  test_suite::runMimicJacobianTest<OFKTStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, KDLMimicGripperUnit)  // NOLINT
+{
+  test_suite::runMimicGripperTest<KDLStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, OFKTMimicGripperUnit)  // NOLINT
+{
+  test_suite::runMimicGripperTest<OFKTStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, KDLvsOFKTMimicUnit)  // NOLINT
+{
+  test_suite::runMimicCompareSolversTest<KDLStateSolver, OFKTStateSolver>();
 }
 
 TEST(TesseractStateSolverUnit, OFKTUnit)  // NOLINT
