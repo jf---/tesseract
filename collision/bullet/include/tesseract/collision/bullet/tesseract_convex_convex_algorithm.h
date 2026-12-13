@@ -83,6 +83,12 @@ class TesseractConvexConvexAlgorithm : public btActivatingCollisionAlgorithm
 
   /// cache separating vector to speedup collision detection
 
+  /** @brief Collide the two convex shapes of the wrappers as they stand */
+  void processConvexCollision(const btCollisionObjectWrapper* body0Wrap,
+                              const btCollisionObjectWrapper* body1Wrap,
+                              const btDispatcherInfo& dispatchInfo,
+                              btManifoldResult* resultOut);
+
 public:
   TesseractConvexConvexAlgorithm(btPersistentManifold* mf,
                                  const btCollisionAlgorithmConstructionInfo& ci,

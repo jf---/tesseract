@@ -24,8 +24,10 @@ software.
 
 #include <tesseract/collision/bullet/tesseract_convex_convex_algorithm.h>
 #include <tesseract/collision/bullet/tesseract_gjk_pair_detector.h>
+#include <tesseract/collision/bullet/bullet_utils.h>
 
 TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
+#include <array>
 #include <cassert>
 #include <BulletCollision/NarrowPhaseCollision/btDiscreteCollisionDetectorInterface.h>
 #include <BulletCollision/BroadphaseCollision/btBroadphaseInterface.h>
@@ -285,6 +287,45 @@ void TesseractConvexConvexAlgorithm::processCollision(const btCollisionObjectWra
                                                       const btCollisionObjectWrapper* body1Wrap,
                                                       const btDispatcherInfo& dispatchInfo,
                                                       btManifoldResult* resultOut)
+{
+  if (!isRelativeCastPair(body0Wrap, body1Wrap))
+  {
+    processConvexCollision(body0Wrap, body1Wrap, dispatchInfo, resultOut);
+    return;
+  }
+
+  // Two moving shapes: hold one at its start pose and sweep the other by its motion relative to it. The contact is
+  // reported on the original wrappers, so addCastSingleResult rebuilds the same relative cast to place it in time.
+  const RelativeCast relative = getRelativeCast(body0Wrap, body1Wrap);
+  const std::array<const btCollisionObjectWrapper*, 2> wrap{ body0Wrap, body1Wrap };
+  const std::size_t s = relative.swept_index;
+  const std::size_t h = 1 - s;
+  CastHullShape swept(static_cast<const CastHullShape*>(wrap[s]->getCollisionShape())->m_shape, relative.t01);
+  CastHullShape held(static_cast<const CastHullShape*>(wrap[h]->getCollisionShape())->m_shape,
+                     btTransform::getIdentity());
+
+  std::array<const btCollisionShape*, 2> shape{};
+  shape[s] = &swept;
+  shape[h] = &held;
+  const btCollisionObjectWrapper relative0(body0Wrap->m_parent,
+                                           shape[0],
+                                           body0Wrap->getCollisionObject(),
+                                           body0Wrap->getWorldTransform(),
+                                           body0Wrap->m_partId,
+                                           body0Wrap->m_index);
+  const btCollisionObjectWrapper relative1(body1Wrap->m_parent,
+                                           shape[1],
+                                           body1Wrap->getCollisionObject(),
+                                           body1Wrap->getWorldTransform(),
+                                           body1Wrap->m_partId,
+                                           body1Wrap->m_index);
+  processConvexCollision(&relative0, &relative1, dispatchInfo, resultOut);
+}
+
+void TesseractConvexConvexAlgorithm::processConvexCollision(const btCollisionObjectWrapper* body0Wrap,
+                                                            const btCollisionObjectWrapper* body1Wrap,
+                                                            const btDispatcherInfo& dispatchInfo,
+                                                            btManifoldResult* resultOut)
 {
   if (m_manifoldPtr == nullptr)
   {

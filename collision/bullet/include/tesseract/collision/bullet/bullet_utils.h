@@ -293,6 +293,44 @@ void calculateContinuousData(ContactResult* col,
                              const btTransform& link_tf_inv,
                              size_t link_index);
 
+/**
+ * @brief The motion of one of two moving shapes relative to the other, which is held at its start pose
+ * @details Two moving links are in contact only where they are close at the same time. Their own swept hulls hold
+ * every pose of each link's motion and no time, so they overlap wherever the two paths cross, whether or not the
+ * links are there together, and links carried rigidly together overlap as soon as the step is longer than the gap
+ * between them. A pair of two moving shapes is therefore collided as one shape at its start pose against a hull of
+ * the other's motion relative to it: links carried rigidly together have no relative motion, and the check reduces to
+ * the unswept one.
+ *
+ * The relative hull holds both end poses exactly and the straight path between them as the held shape sees it. That
+ * is exact where the relative motion is a translation, as when neither shape turns. Otherwise the relative path of
+ * two interpolated motions is not itself a straight one, and a contact inside the step is approximate in the way a
+ * single moving shape's hull against a static object is.
+ */
+struct RelativeCast
+{
+  /** @brief The index, 0 or 1, of the shape swept by the relative motion; the other is held at its start pose */
+  std::size_t swept_index{ 0 };
+  /** @brief The cast transform of the swept shape, from its start pose to its end pose relative to the held shape */
+  btTransform t01;
+};
+
+/**
+ * @brief Whether a pair is two moving shapes, collided by their relative motion
+ * @details Both collision objects are cast objects of moving links, and both shapes are a CastHullShape
+ */
+bool isRelativeCastPair(const btCollisionObjectWrapper* cow0, const btCollisionObjectWrapper* cow1);
+
+/**
+ * @brief The relative cast of a pair of two moving shapes, see RelativeCast
+ * @details The smaller shape, by the radius of its bounding sphere, is swept: its hull adds the least volume between
+ * its two orientations. Between shapes of one size the shape of the link whose name sorts last is swept. The choice
+ * depends only on the two shapes and links, not on their order, so the narrowphase and the contact result agree.
+ * @param cow0 The first shape of the pair; isRelativeCastPair must hold
+ * @param cow1 The second shape of the pair
+ */
+RelativeCast getRelativeCast(const btCollisionObjectWrapper* cow0, const btCollisionObjectWrapper* cow1);
+
 /** @brief This is copied directly out of BulletWorld */
 struct TesseractBridgedManifoldResult : public btManifoldResult
 {

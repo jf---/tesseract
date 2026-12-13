@@ -914,16 +914,18 @@ btScalar addDiscreteSingleResult(btManifoldPoint& cp,
   return 1;
 }
 
-void calculateContinuousData(ContactResult* col,
-                             const btCollisionObjectWrapper* cow,
-                             const btVector3& pt_world,
-                             const btVector3& normal_world,
-                             const btTransform& link_tf_inv,
-                             size_t link_index)
+namespace
+{
+/**
+ * @brief Set the link's transform at the end of its motion, from the motion of one of its shapes
+ * @param col Contact results, whose transform at link_index is the link's transform at the start of the motion
+ * @param cow Wrapper of the link's CastHullShape
+ * @param link_index The link index in the ContactResult
+ */
+void setCastEndTransform(ContactResult* col, const btCollisionObjectWrapper* cow, size_t link_index)
 {
   assert(dynamic_cast<const CastHullShape*>(cow->getCollisionShape()) != nullptr);
   const auto* shape = static_cast<const CastHullShape*>(cow->getCollisionShape());
-  assert(shape != nullptr);
 
   // Get the start and final location of the shape
   const btTransform& shape_tfWorld0 = cow->getWorldTransform();
@@ -933,6 +935,28 @@ void calculateContinuousData(ContactResult* col,
   // NOLINTNEXTLINE
   Eigen::Isometry3d s = col->transform[link_index].inverse() * convertBtToEigen(shape_tfWorld0);
   col->cc_transform[link_index] = convertBtToEigen(shape_tfWorld1) * s.inverse();
+}
+
+/**
+ * @brief Calculate where along a cast hull a contact is: its time and type, and for a contact between the two ends
+ * of the motion the shape's contact point in the link frame
+ * @param col Contact results
+ * @param shape The cast hull the contact is on
+ * @param shape_tfWorld0 The world transform of the hull's shape at the start of the motion
+ * @param pt_world Casted contact point in world coordinates
+ * @param normal_world Casted normal to move shape out of collision in world coordinates
+ * @param link_tf_inv The links world transform inverse
+ * @param link_index The link index in the ContactResult the shape is associated with
+ */
+void calculateCastTime(ContactResult* col,
+                       const CastHullShape& shape,
+                       const btTransform& shape_tfWorld0,
+                       const btVector3& pt_world,
+                       const btVector3& normal_world,
+                       const btTransform& link_tf_inv,
+                       size_t link_index)
+{
+  const btTransform shape_tfWorld1 = shape_tfWorld0 * shape.m_t01;
 
   // Get the normal in the local shapes coordinate system at start and final location
   btVector3 shape_normalLocal0 = normal_world * shape_tfWorld0.getBasis();
@@ -941,13 +965,13 @@ void calculateContinuousData(ContactResult* col,
   // Calculate the contact point at the start location using the casted normal vector in thapes local coordinate system
   btVector3 shape_ptLocal0;
   btScalar shape_localsup0{ std::numeric_limits<btScalar>::max() };
-  GetAverageSupport(shape->m_shape, shape_normalLocal0, shape_localsup0, shape_ptLocal0);
+  GetAverageSupport(shape.m_shape, shape_normalLocal0, shape_localsup0, shape_ptLocal0);
   btVector3 shape_ptWorld0 = shape_tfWorld0 * shape_ptLocal0;
 
   // Calculate the contact point at the final location using the casted normal vector in thapes local coordinate system
   btVector3 shape_ptLocal1;
   btScalar shape_localsup1{ std::numeric_limits<btScalar>::max() };
-  GetAverageSupport(shape->m_shape, shape_normalLocal1, shape_localsup1, shape_ptLocal1);
+  GetAverageSupport(shape.m_shape, shape_normalLocal1, shape_localsup1, shape_ptLocal1);
   btVector3 shape_ptWorld1 = shape_tfWorld1 * shape_ptLocal1;
 
   btScalar shape_sup0 = normal_world.dot(shape_ptWorld0);
@@ -982,9 +1006,9 @@ void calculateContinuousData(ContactResult* col,
     btVector3 path_across = shape_ptWorld1 - shape_ptWorld0;
     btVector3 segment_dir(0, 0, 0);
     btVector3 segment_dirLocal;
-    if (GetSupportSegmentDirection(shape->m_shape, shape_normalLocal0, segment_dirLocal))
+    if (GetSupportSegmentDirection(shape.m_shape, shape_normalLocal0, segment_dirLocal))
       segment_dir += shape_tfWorld0.getBasis() * segment_dirLocal;
-    if (GetSupportSegmentDirection(shape->m_shape, shape_normalLocal1, segment_dirLocal))
+    if (GetSupportSegmentDirection(shape.m_shape, shape_normalLocal1, segment_dirLocal))
     {
       const btVector3 segment_dir1 = shape_tfWorld1.getBasis() * segment_dirLocal;
       segment_dir += (segment_dir.dot(segment_dir1) < 0) ? -segment_dir1 : segment_dir1;
@@ -1026,6 +1050,143 @@ void calculateContinuousData(ContactResult* col,
       col->cc_time[link_index] = static_cast<double>(l0c / (l0c + l1c));
     }
   }
+}
+
+/**
+ * @brief The part of a cast transform reached at a time of the motion: translation and rotation are interpolated
+ * @param t01 The cast transform, from the start to the end of the motion
+ * @param time The time of the motion, from 0 at its start to 1 at its end
+ */
+btTransform interpolateCastTransform(const btTransform& t01, double time)
+{
+  const auto t = static_cast<btScalar>(time);
+  btTransform tf_t;
+  tf_t.setOrigin(t * t01.getOrigin());
+  tf_t.setRotation(btQuaternion::getIdentity().slerp(t01.getRotation(), t));
+  return tf_t;
+}
+
+/**
+ * @brief Calculate the continuous contact data of a pair of two moving shapes, collided by their relative motion
+ * @details The contact was found with the held shape at its start pose and the swept shape on its relative hull. Both
+ * links get the time at which the contact lies on that hull. The contact points and the normal are carried to where
+ * the links are at that time, by the held shape's own motion to it.
+ * @param col Contact results, whose contact points, normal and link transforms are those found
+ * @param cow The wrappers of the two shapes, in the order of the ContactResult
+ * @param link_tf_inv The inverse of each link's world transform at the start of the motion
+ */
+void calculateRelativeContinuousData(ContactResult* col,
+                                     const std::array<const btCollisionObjectWrapper*, 2>& cow,
+                                     const std::array<btTransform, 2>& link_tf_inv)
+{
+  // Each link ends where its own motion takes it
+  setCastEndTransform(col, cow[0], 0);
+  setCastEndTransform(col, cow[1], 1);
+
+  const RelativeCast relative = getRelativeCast(cow[0], cow[1]);
+  const std::size_t s = relative.swept_index;
+  const std::size_t h = 1 - s;
+  const auto* swept_shape = static_cast<const CastHullShape*>(cow[s]->getCollisionShape());
+  const auto* held_shape = static_cast<const CastHullShape*>(cow[h]->getCollisionShape());
+
+  // The normal points from the first shape of the contact to the second; the swept shape's support is taken towards
+  // the held one
+  const Eigen::Vector3d normal_found = col->normal;
+  const btVector3 swept_normal = convertEigenToBt((s == 0) ? normal_found : Eigen::Vector3d(-normal_found));
+  const btTransform& swept_tfWorld0 = cow[s]->getWorldTransform();
+  const CastHullShape relative_hull(swept_shape->m_shape, relative.t01);
+  calculateCastTime(
+      col, relative_hull, swept_tfWorld0, convertEigenToBt(col->nearest_points[s]), swept_normal, link_tf_inv[s], s);
+
+  // A contact at the end of the relative motion is on the swept shape at its end pose relative to the held shape
+  if (col->cc_type[s] == ContinuousCollisionType::CCType_Time1)
+  {
+    const btTransform to_swept_start = swept_tfWorld0 * relative.t01.inverse() * swept_tfWorld0.inverse();
+    col->nearest_points_local[s] =
+        convertBtToEigen(link_tf_inv[s] * (to_swept_start * convertEigenToBt(col->nearest_points[s])));
+  }
+
+  col->cc_time[h] = col->cc_time[s];
+  col->cc_type[h] = col->cc_type[s];
+
+  // The held shape is at its start pose: carry the contact with it to where it is at the contact time
+  const btTransform& held_tfWorld0 = cow[h]->getWorldTransform();
+  const btTransform to_time =
+      held_tfWorld0 * interpolateCastTransform(held_shape->m_t01, col->cc_time[h]) * held_tfWorld0.inverse();
+  const Eigen::Isometry3d to_time_eigen = convertBtToEigen(to_time);
+  col->nearest_points[0] = to_time_eigen * col->nearest_points[0];
+  col->nearest_points[1] = to_time_eigen * col->nearest_points[1];
+  col->normal = to_time_eigen.linear() * normal_found;
+}
+}  // namespace
+
+void calculateContinuousData(ContactResult* col,
+                             const btCollisionObjectWrapper* cow,
+                             const btVector3& pt_world,
+                             const btVector3& normal_world,
+                             const btTransform& link_tf_inv,
+                             size_t link_index)
+{
+  assert(dynamic_cast<const CastHullShape*>(cow->getCollisionShape()) != nullptr);
+  const auto* shape = static_cast<const CastHullShape*>(cow->getCollisionShape());
+
+  setCastEndTransform(col, cow, link_index);
+  calculateCastTime(col, *shape, cow->getWorldTransform(), pt_world, normal_world, link_tf_inv, link_index);
+}
+
+bool isRelativeCastPair(const btCollisionObjectWrapper* cow0, const btCollisionObjectWrapper* cow1)
+{
+  if (cow0->getCollisionShape()->getShapeType() != CUSTOM_CONVEX_SHAPE_TYPE ||
+      cow1->getCollisionShape()->getShapeType() != CUSTOM_CONVEX_SHAPE_TYPE)
+    return false;
+
+  assert(dynamic_cast<const CollisionObjectWrapper*>(cow0->getCollisionObject()) != nullptr);  // NOLINT
+  assert(dynamic_cast<const CollisionObjectWrapper*>(cow1->getCollisionObject()) != nullptr);  // NOLINT
+  const auto* cd0 = static_cast<const CollisionObjectWrapper*>(cow0->getCollisionObject());    // NOLINT
+  const auto* cd1 = static_cast<const CollisionObjectWrapper*>(cow1->getCollisionObject());    // NOLINT
+  return cd0->m_collisionFilterGroup == btBroadphaseProxy::KinematicFilter &&
+         cd1->m_collisionFilterGroup == btBroadphaseProxy::KinematicFilter;
+}
+
+RelativeCast getRelativeCast(const btCollisionObjectWrapper* cow0, const btCollisionObjectWrapper* cow1)
+{
+  assert(isRelativeCastPair(cow0, cow1));
+  const auto* shape0 = static_cast<const CastHullShape*>(cow0->getCollisionShape());
+  const auto* shape1 = static_cast<const CastHullShape*>(cow1->getCollisionShape());
+
+  btVector3 center;
+  btScalar radius0{ 0 };
+  btScalar radius1{ 0 };
+  shape0->m_shape->getBoundingSphere(center, radius0);
+  shape1->m_shape->getBoundingSphere(center, radius1);
+
+  RelativeCast relative;
+  if (radius0 < radius1)
+  {
+    relative.swept_index = 0;
+  }
+  else if (radius1 < radius0)
+  {
+    relative.swept_index = 1;
+  }
+  else
+  {
+    const auto* cd0 = static_cast<const CollisionObjectWrapper*>(cow0->getCollisionObject());  // NOLINT
+    const auto* cd1 = static_cast<const CollisionObjectWrapper*>(cow1->getCollisionObject());  // NOLINT
+    relative.swept_index = (cd1->getLinkId().name() < cd0->getLinkId().name()) ? 0 : 1;
+  }
+
+  const btCollisionObjectWrapper* swept = (relative.swept_index == 0) ? cow0 : cow1;
+  const btCollisionObjectWrapper* held = (relative.swept_index == 0) ? cow1 : cow0;
+  const btTransform& swept_tf0 = swept->getWorldTransform();
+  const btTransform& held_tf0 = held->getWorldTransform();
+  const btTransform& swept_t01 = static_cast<const CastHullShape*>(swept->getCollisionShape())->m_t01;
+  const btTransform& held_t01 = static_cast<const CastHullShape*>(held->getCollisionShape())->m_t01;
+
+  // The swept shape's end pose relative to the held shape's end pose, placed on the held shape at its start pose
+  const btTransform swept_tf1 = held_tf0 * (held_tf0 * held_t01).inverseTimes(swept_tf0 * swept_t01);
+  relative.t01 = swept_tf0.inverseTimes(swept_tf1);
+  return relative;
 }
 
 btScalar addCastSingleResult(btManifoldPoint& cp,
@@ -1086,8 +1247,9 @@ btScalar addCastSingleResult(btManifoldPoint& cp,
   if (cd0->m_collisionFilterGroup == btBroadphaseProxy::KinematicFilter &&
       cd1->m_collisionFilterGroup == btBroadphaseProxy::KinematicFilter)
   {
-    calculateContinuousData(col, colObj0Wrap, cp.m_positionWorldOnA, -1 * cp.m_normalWorldOnB, tf0_inv, 0);
-    calculateContinuousData(col, colObj1Wrap, cp.m_positionWorldOnB, cp.m_normalWorldOnB, tf1_inv, 1);
+    // The narrowphase collided the pair by its relative motion, see TesseractConvexConvexAlgorithm
+    assert(isRelativeCastPair(colObj0Wrap, colObj1Wrap));
+    calculateRelativeContinuousData(col, { colObj0Wrap, colObj1Wrap }, { tf0_inv, tf1_inv });
   }
   else
   {
