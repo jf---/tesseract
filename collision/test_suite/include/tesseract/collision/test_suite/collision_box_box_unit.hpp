@@ -324,5 +324,70 @@ inline void runTest(DiscreteContactManager& checker, bool use_convex_mesh = fals
   detail::runTestTyped(checker, ContactTestType::ALL);
 }
 
+/**
+ * @brief Two boxes with parallel faces 3 mm apart, at a state where the x-overlap / gap ratio equals a ratio of the
+ * box half-extents (issue #1397). Both pair orders and several margins must report the 3 mm gap.
+ */
+inline void runExactRatioGapTest(DiscreteContactManager& checker)
+{
+  // a's +y face at y = 0.020, b's -y face at y = 0.023
+  constexpr double expected_distance = 0.003;
+  const Eigen::Vector3d a_translation(0.0655, 0.0, 1.6400000000000001);
+  const Eigen::Vector3d b_translation(0.0, 0.033, 1.64);
+
+  // Pair order differs between managers (name vs. insertion order), so permute both
+  for (const bool a_first : { true, false })
+  {
+    for (const auto& [a_name, b_name] : std::vector<std::pair<std::string, std::string>>{ { "a", "b" }, { "b", "a" } })
+    {
+      SCOPED_TRACE("a = " + a_name + ", b = " + b_name + ", a added first = " + std::to_string(a_first));
+      auto manager = checker.clone();
+
+      CollisionShapesConst a_shapes{ std::make_shared<tesseract::geometry::Box>(0.04, 0.04, 0.15) };
+      CollisionShapesConst b_shapes{ std::make_shared<tesseract::geometry::Box>(0.10, 0.02, 0.06) };
+      const tesseract::common::VectorIsometry3d identity{ Eigen::Isometry3d::Identity() };
+      if (a_first)
+      {
+        manager->addCollisionObject(a_name, 0, a_shapes, identity);
+        manager->addCollisionObject(b_name, 0, b_shapes, identity);
+      }
+      else
+      {
+        manager->addCollisionObject(b_name, 0, b_shapes, identity);
+        manager->addCollisionObject(a_name, 0, a_shapes, identity);
+      }
+      manager->setActiveCollisionObjects({ a_name, b_name });
+
+      tesseract::common::LinkIdTransformMap location;
+      location[a_name] = Eigen::Isometry3d::Identity();
+      location[a_name].translation() = a_translation;
+      location[b_name] = Eigen::Isometry3d::Identity();
+      location[b_name].translation() = b_translation;
+      manager->setCollisionObjectsTransform(location);
+
+      for (const double margin : { 0.01, 0.05 })
+      {
+        SCOPED_TRACE("margin = " + std::to_string(margin));
+        manager->setCollisionMarginData(CollisionMarginData(margin));
+
+        ContactResultMap result;
+        manager->contactTest(result, ContactRequest(ContactTestType::ALL));
+        ContactResultVector result_vector;
+        result.flattenMoveResults(result_vector);
+
+        ASSERT_EQ(result_vector.size(), 1);
+        const ContactResult& cr = result_vector[0];
+        EXPECT_NEAR(cr.distance, expected_distance, 1e-6);
+
+        const std::size_t ia = (cr.link_ids[0] == a_name) ? 0 : 1;
+        const std::size_t ib = 1 - ia;
+        EXPECT_NEAR(cr.nearest_points[ia].y(), 0.020, 1e-6);
+        EXPECT_NEAR(cr.nearest_points[ib].y(), 0.023, 1e-6);
+        EXPECT_NEAR((cr.nearest_points[ib] - cr.nearest_points[ia]).norm(), expected_distance, 1e-6);
+      }
+    }
+  }
+}
+
 }  // namespace tesseract::collision::test_suite
 #endif  // COLLISION_BOX_BOX_UNIT_HPP

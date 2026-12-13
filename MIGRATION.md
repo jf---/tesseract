@@ -46,6 +46,20 @@ catch (const std::exception& e)
 }
 ```
 
+## Bullet GJK Pair Detector Simplex Solver
+
+`tesseract::collision::bullet_internal::TesseractGjkPairDetector` now takes a
+`TesseractVoronoiSimplexSolver*` instead of a `btSimplexSolverInterface*` (`btVoronoiSimplexSolver*`) in both
+constructors. `TesseractVoronoiSimplexSolver` (`<tesseract/collision/bullet/tesseract_voronoi_simplex_solver.h>`) is a
+copy of Bullet's solver with a corrected triangle sub-simplex (issue #1397). Code that constructs the detector
+directly must pass the new type:
+
+```cpp
+tesseract::collision::bullet_internal::TesseractVoronoiSimplexSolver simplex_solver;
+tesseract::collision::bullet_internal::TesseractGjkPairDetector detector(
+    shape_a, shape_b, &simplex_solver, penetration_depth_solver, contact_test_data);
+```
+
 ## Logging: console_bridge Replaced by spdlog
 
 Tesseract now logs through spdlog instead of console_bridge. Code that configures logging through console_bridge still

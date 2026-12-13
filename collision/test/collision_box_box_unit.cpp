@@ -46,6 +46,24 @@ TEST(TesseractCollisionUnit, FCLDiscreteBVHCollisionBoxBoxConvexHullUnit)  // NO
   test_suite::runTest(checker, true);
 }
 
+TEST(TesseractCollisionUnit, BulletDiscreteSimpleCollisionBoxBoxExactRatioGapUnit)  // NOLINT
+{
+  BulletDiscreteSimpleManager checker;
+  test_suite::runExactRatioGapTest(checker);
+}
+
+TEST(TesseractCollisionUnit, BulletDiscreteBVHCollisionBoxBoxExactRatioGapUnit)  // NOLINT
+{
+  BulletDiscreteBVHManager checker;
+  test_suite::runExactRatioGapTest(checker);
+}
+
+TEST(TesseractCollisionUnit, FCLDiscreteBVHCollisionBoxBoxExactRatioGapUnit)  // NOLINT
+{
+  FCLDiscreteBVHManager checker;
+  test_suite::runExactRatioGapTest(checker);
+}
+
 int main(int argc, char** argv)
 {
   testing::InitGoogleTest(&argc, argv);

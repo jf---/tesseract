@@ -408,7 +408,7 @@ void TesseractConvexConvexAlgorithm::processCollision(const btCollisionObjectWra
     //    btVoronoiSimplexSolver simplexSolver;
     //    btGjkPairDetector gjkPairDetector(min0, min1, &simplexSolver, nullptr); // m_pdSolver);
     TesseractGjkPairDetector::ClosestPointInput input;
-    btVoronoiSimplexSolver simplexSolver;
+    TesseractVoronoiSimplexSolver simplexSolver;
     TesseractGjkPairDetector gjkPairDetector(min0, min1, &simplexSolver, m_pdSolver, m_cdata);
     // TODO: if (dispatchInfo.m_useContinuous)
     gjkPairDetector.setMinkowskiA(min0);

@@ -25,13 +25,10 @@ TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
 class btConvexShape;
-TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
-#include <BulletCollision/NarrowPhaseCollision/btSimplexSolverInterface.h>
-TESSERACT_COMMON_IGNORE_WARNINGS_POP
-
 class btConvexPenetrationDepthSolver;
 
 #include <tesseract/collision/types.h>
+#include <tesseract/collision/bullet/tesseract_voronoi_simplex_solver.h>
 
 namespace tesseract::collision::bullet_internal
 {
@@ -51,7 +48,7 @@ class TesseractGjkPairDetector : public btDiscreteCollisionDetectorInterface
 {
   btVector3 m_cachedSeparatingAxis;
   btConvexPenetrationDepthSolver* m_penetrationDepthSolver;
-  btSimplexSolverInterface* m_simplexSolver;
+  TesseractVoronoiSimplexSolver* m_simplexSolver;
   const btConvexShape* m_minkowskiA;
   const btConvexShape* m_minkowskiB;
   int m_shapeTypeA;
@@ -74,7 +71,7 @@ public:
 
   TesseractGjkPairDetector(const btConvexShape* objectA,
                            const btConvexShape* objectB,
-                           btSimplexSolverInterface* simplexSolver,
+                           TesseractVoronoiSimplexSolver* simplexSolver,
                            btConvexPenetrationDepthSolver* penetrationDepthSolver,
                            const ContactTestData* cdata);
 
@@ -84,7 +81,7 @@ public:
                            int shapeTypeB,
                            btScalar marginA,
                            btScalar marginB,
-                           btSimplexSolverInterface* simplexSolver,
+                           TesseractVoronoiSimplexSolver* simplexSolver,
                            btConvexPenetrationDepthSolver* penetrationDepthSolver,
                            const ContactTestData* cdata);
 

@@ -17,7 +17,8 @@ add_library(
   src/tesseract_convex_sdf_algorithm.cpp
   src/tesseract_sdf_collision_shape.cpp
   src/tesseract_sdf_sdf_algorithm.cpp
-  src/tesseract_gjk_pair_detector.cpp)
+  src/tesseract_gjk_pair_detector.cpp
+  src/tesseract_voronoi_simplex_solver.cpp)
 add_library(tesseract::collision_bullet ALIAS collision_bullet)
 set_target_properties(collision_bullet PROPERTIES OUTPUT_NAME tesseract_collision_bullet)
 target_link_libraries(

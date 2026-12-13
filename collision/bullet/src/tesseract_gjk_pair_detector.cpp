@@ -45,7 +45,7 @@ namespace tesseract::collision::bullet_internal
 {
 TesseractGjkPairDetector::TesseractGjkPairDetector(const btConvexShape* objectA,
                                                    const btConvexShape* objectB,
-                                                   btSimplexSolverInterface* simplexSolver,
+                                                   TesseractVoronoiSimplexSolver* simplexSolver,
                                                    btConvexPenetrationDepthSolver* penetrationDepthSolver,
                                                    const ContactTestData* cdata)
   : m_cachedSeparatingAxis(btScalar(0.), btScalar(1.), btScalar(0.))
@@ -70,7 +70,7 @@ TesseractGjkPairDetector::TesseractGjkPairDetector(const btConvexShape* objectA,
                                                    int shapeTypeB,
                                                    btScalar marginA,
                                                    btScalar marginB,
-                                                   btSimplexSolverInterface* simplexSolver,
+                                                   TesseractVoronoiSimplexSolver* simplexSolver,
                                                    btConvexPenetrationDepthSolver* penetrationDepthSolver,
                                                    const ContactTestData* cdata)
   : m_cachedSeparatingAxis(btScalar(0.), btScalar(1.), btScalar(0.))
@@ -1008,7 +1008,10 @@ void TesseractGjkPairDetector::getClosestPointsNonVirtual(const ClosestPointInpu
 
         m_cachedSeparatingAxis.setZero();
 
-        bool isValid2 = m_penetrationDepthSolver->calcPenDepth(*m_simplexSolver,
+        // Bullet's depth solvers take a btVoronoiSimplexSolver. EPA only resets it and the Minkowski solver resets it
+        // in its own GJK run, so no state flows from m_simplexSolver and a scratch solver is equivalent.
+        btVoronoiSimplexSolver penetrationSimplexSolver;
+        bool isValid2 = m_penetrationDepthSolver->calcPenDepth(penetrationSimplexSolver,
                                                                m_minkowskiA,
                                                                m_minkowskiB,
                                                                localTransA,
