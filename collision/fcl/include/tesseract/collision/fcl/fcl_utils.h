@@ -58,6 +58,13 @@ TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
 namespace tesseract::collision::fcl_internal
 {
+/// [m] GJK stops at the first step that shortens the distance by less than this, so it bounds a step, not the error: at
+/// FCL's default of 1e-6 one short step left distances up to 3e-3 too large. At 1e-12 the worst error over random poses
+/// of every primitive was 1.3e-8, and it is still well above the rounding of coordinates of some metres (1e-15).
+/// Only for separated shapes: FCL's penetration depth (EPA) takes the same tolerance, and crashes or never returns on
+/// curved shapes at 1e-8 and below.
+inline constexpr double DISTANCE_TOLERANCE = 1e-12;
+
 using CollisionGeometryPtr = std::shared_ptr<fcl::CollisionGeometryd>;
 using CollisionObjectPtr = std::shared_ptr<FCLCollisionObjectWrapper>;
 using CollisionObjectRawPtr = fcl::CollisionObjectd*;

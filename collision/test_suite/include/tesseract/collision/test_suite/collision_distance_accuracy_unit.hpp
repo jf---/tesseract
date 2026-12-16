@@ -12,6 +12,7 @@
 TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 #include <gtest/gtest.h>
 #include <Eigen/Geometry>
+#include <octomap/octomap.h>
 #include <cmath>
 #include <memory>
 #include <random>
@@ -31,6 +32,8 @@ using tesseract::common::LinkId;
 /// [m] The table is TABLE_WIDTH square, with its top face at z = 0.
 inline constexpr double TABLE_WIDTH = 2.0;
 inline constexpr double TABLE_HEIGHT = 0.2;
+/// [m] Leaf size of the table as an octree.
+inline constexpr double LEAF = 0.1;
 inline constexpr double RADIUS = 0.1;
 inline constexpr double LENGTH = 0.3;
 /// [m] Wider than any gap below, so every pose is reported.
@@ -41,19 +44,38 @@ inline constexpr double TOLERANCE = 1e-7;
 inline constexpr int NUM_OVERLAPPING_POSES = 1000;
 inline constexpr unsigned SEED = 1;
 
-/// Place @p shape at a grid of positions, tilts and gaps above the table, and compare each reported distance with
-/// the gap. @p lowest gives the height of the shape's lowest point below its centre at a tilt about the x axis.
+/// The table as one box, with its centre at the origin.
+inline CollisionShapeConstPtr boxTable()
+{
+  return std::make_shared<tesseract::geometry::Box>(TABLE_WIDTH, TABLE_WIDTH, TABLE_HEIGHT);
+}
+
+/// The table as an octree of box leaves, with its centre at the origin.
+inline CollisionShapeConstPtr octreeTable()
+{
+  const auto leaves = [](double length) { return static_cast<int>(std::lround(length / LEAF)); };
+  const auto centre = [](int i, double length) { return (i + 0.5) * LEAF - length / 2; };
+  auto tree = std::make_shared<octomap::OcTree>(LEAF);
+  for (int i = 0; i < leaves(TABLE_WIDTH); ++i)
+    for (int j = 0; j < leaves(TABLE_WIDTH); ++j)
+      for (int k = 0; k < leaves(TABLE_HEIGHT); ++k)
+        tree->updateNode(centre(i, TABLE_WIDTH), centre(j, TABLE_WIDTH), centre(k, TABLE_HEIGHT), true);
+  return std::make_shared<tesseract::geometry::Octree>(tree, tesseract::geometry::OctreeSubType::BOX);
+}
+
+/// Place @p shape at a grid of positions, tilts and gaps above @p table, and compare each reported distance with
+/// the gap, to within @p tolerance. @p lowest gives the height of the shape's lowest point below its centre at a tilt
+/// about the x axis.
 template <typename Lowest>
 void checkAboveTable(const DiscreteContactManager& empty_checker,
+                     const CollisionShapeConstPtr& table,
                      const CollisionShapeConstPtr& shape,
-                     const Lowest& lowest)
+                     const Lowest& lowest,
+                     double tolerance = TOLERANCE)
 {
   const DiscreteContactManager::UPtr checker = empty_checker.clone();
   const tesseract::common::VectorIsometry3d origin{ Eigen::Isometry3d::Identity() };
-  checker->addCollisionObject(LinkId("table"),
-                              0,
-                              { std::make_shared<tesseract::geometry::Box>(TABLE_WIDTH, TABLE_WIDTH, TABLE_HEIGHT) },
-                              origin);
+  checker->addCollisionObject(LinkId("table"), 0, { table }, origin);
   checker->addCollisionObject(LinkId("shape"), 0, { shape }, origin);
   checker->setActiveCollisionObjects({ LinkId("shape") });
   checker->setDefaultCollisionMargin(MARGIN);
@@ -80,7 +102,7 @@ void checkAboveTable(const DiscreteContactManager& empty_checker,
           ContactResultVector contacts;
           result.flattenMoveResults(contacts);
           ASSERT_EQ(contacts.size(), 1U);
-          EXPECT_NEAR(contacts[0].distance, gap, TOLERANCE);
+          EXPECT_NEAR(contacts[0].distance, gap, tolerance);
         }
       }
     }
@@ -92,8 +114,10 @@ void checkAboveTable(const DiscreteContactManager& empty_checker,
 inline void runSphereAboveTableTest(const DiscreteContactManager& empty_checker)
 {
   using namespace detail::distance_accuracy;
-  checkAboveTable(
-      empty_checker, std::make_shared<tesseract::geometry::Sphere>(RADIUS), [](double /*tilt*/) { return RADIUS; });
+  checkAboveTable(empty_checker,
+                  boxTable(),
+                  std::make_shared<tesseract::geometry::Sphere>(RADIUS),
+                  [](double /*tilt*/) { return RADIUS; });
 }
 
 /// @p empty_checker holds no objects; the test clones it.
@@ -143,9 +167,24 @@ inline void runBoxCornerAboveTableTest(const DiscreteContactManager& empty_check
 inline void runTiltedCylinderAboveTableTest(const DiscreteContactManager& empty_checker)
 {
   using namespace detail::distance_accuracy;
-  checkAboveTable(empty_checker, std::make_shared<tesseract::geometry::Cylinder>(RADIUS, LENGTH), [](double tilt) {
-    return RADIUS * std::sin(tilt) + LENGTH / 2 * std::cos(tilt);
-  });
+  checkAboveTable(empty_checker,
+                  boxTable(),
+                  std::make_shared<tesseract::geometry::Cylinder>(RADIUS, LENGTH),
+                  [](double tilt) { return RADIUS * std::sin(tilt) + LENGTH / 2 * std::cos(tilt); });
+}
+
+/// @p empty_checker holds no objects; the test clones it. @p distance_tolerance [m] bounds the error of the distance to
+/// an octree leaf, which differs between the backends: each states its own.
+inline void runTiltedCylinderAboveOctreeTableTest(const DiscreteContactManager& empty_checker,
+                                                  double distance_tolerance)
+{
+  using namespace detail::distance_accuracy;
+  checkAboveTable(
+      empty_checker,
+      octreeTable(),
+      std::make_shared<tesseract::geometry::Cylinder>(RADIUS, LENGTH),
+      [](double tilt) { return RADIUS * std::sin(tilt) + LENGTH / 2 * std::cos(tilt); },
+      distance_tolerance);
 }
 
 /// @p empty_checker holds no objects; the test clones it. @p depth_tolerance [m] bounds the error of the depth of two

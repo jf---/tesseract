@@ -17,6 +17,10 @@ constexpr double BULLET_SPHERE_DEPTH_TOLERANCE = 1e-12;
 /// [m] FCL finds the depth of two spheres by iteration (EPA), to 1e-6 by default. Worst seen over the test's poses:
 /// 9.9e-7.
 constexpr double FCL_SPHERE_DEPTH_TOLERANCE = 2e-6;
+/// [m] Bullet's distance to an octree leaf is always on the large side. Worst seen over the test's poses: 4.4e-7.
+constexpr double BULLET_OCTREE_DISTANCE_TOLERANCE = 1e-6;
+/// [m] As for FCL's other pairs. Without the tight distance tolerance for leaves, the worst seen was 7.3e-6.
+constexpr double FCL_OCTREE_DISTANCE_TOLERANCE = 1e-7;
 }  // namespace
 
 TEST(TesseractCollisionUnit, BulletDiscreteSimpleDistanceAccuracySphereAboveTableUnit)  // NOLINT
@@ -32,6 +36,11 @@ TEST(TesseractCollisionUnit, BulletDiscreteSimpleDistanceAccuracyBoxCornerAboveT
 TEST(TesseractCollisionUnit, BulletDiscreteSimpleDistanceAccuracyTiltedCylinderAboveTableUnit)  // NOLINT
 {
   test_suite::runTiltedCylinderAboveTableTest(BulletDiscreteSimpleManager());
+}
+
+TEST(TesseractCollisionUnit, BulletDiscreteSimpleDistanceAccuracyTiltedCylinderAboveOctreeTableUnit)  // NOLINT
+{
+  test_suite::runTiltedCylinderAboveOctreeTableTest(BulletDiscreteSimpleManager(), BULLET_OCTREE_DISTANCE_TOLERANCE);
 }
 
 TEST(TesseractCollisionUnit, BulletDiscreteSimpleDistanceAccuracyOverlappingShapesUnit)  // NOLINT
@@ -54,6 +63,11 @@ TEST(TesseractCollisionUnit, BulletDiscreteBVHDistanceAccuracyTiltedCylinderAbov
   test_suite::runTiltedCylinderAboveTableTest(BulletDiscreteBVHManager());
 }
 
+TEST(TesseractCollisionUnit, BulletDiscreteBVHDistanceAccuracyTiltedCylinderAboveOctreeTableUnit)  // NOLINT
+{
+  test_suite::runTiltedCylinderAboveOctreeTableTest(BulletDiscreteBVHManager(), BULLET_OCTREE_DISTANCE_TOLERANCE);
+}
+
 TEST(TesseractCollisionUnit, BulletDiscreteBVHDistanceAccuracyOverlappingShapesUnit)  // NOLINT
 {
   test_suite::runOverlappingShapesTest(BulletDiscreteBVHManager(), BULLET_SPHERE_DEPTH_TOLERANCE);
@@ -72,6 +86,11 @@ TEST(TesseractCollisionUnit, FCLDiscreteBVHDistanceAccuracyBoxCornerAboveTableUn
 TEST(TesseractCollisionUnit, FCLDiscreteBVHDistanceAccuracyTiltedCylinderAboveTableUnit)  // NOLINT
 {
   test_suite::runTiltedCylinderAboveTableTest(FCLDiscreteBVHManager());
+}
+
+TEST(TesseractCollisionUnit, FCLDiscreteBVHDistanceAccuracyTiltedCylinderAboveOctreeTableUnit)  // NOLINT
+{
+  test_suite::runTiltedCylinderAboveOctreeTableTest(FCLDiscreteBVHManager(), FCL_OCTREE_DISTANCE_TOLERANCE);
 }
 
 TEST(TesseractCollisionUnit, FCLDiscreteBVHDistanceAccuracyOverlappingShapesUnit)  // NOLINT

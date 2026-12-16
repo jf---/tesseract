@@ -31,6 +31,7 @@ TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
 #include <tesseract/collision/fcl/fcl_octree_contacts.h>
+#include <tesseract/collision/fcl/fcl_utils.h>
 #include <tesseract/collision/plane_contact.h>
 
 namespace tesseract::collision::fcl_internal
@@ -290,13 +291,11 @@ Eigen::Vector3d touchingNormal(const OctreePairPiece& box, const OctreePairPiece
 OctreePairPieceContact shapeContact(const OctreePairPiece& piece1, const OctreePairPiece& piece2)
 {
   OctreePairPieceContact contact;
+  fcl::DistanceRequestd separation_request(true, false);
+  separation_request.distance_tolerance = DISTANCE_TOLERANCE;
   fcl::DistanceResultd distance_result;
-  fcl::distance(piece1.geometry,
-                piece1.transform,
-                piece2.geometry,
-                piece2.transform,
-                fcl::DistanceRequestd(true, false),
-                distance_result);
+  fcl::distance(
+      piece1.geometry, piece1.transform, piece2.geometry, piece2.transform, separation_request, distance_result);
   if (distance_result.min_distance > 0)
   {
     contact.distance = distance_result.min_distance;
