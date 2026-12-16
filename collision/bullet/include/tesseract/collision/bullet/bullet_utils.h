@@ -469,6 +469,7 @@ struct CastCollisionCollector : public btCollisionWorld::ContactResultCallback
  * so it collides while its link is static (see checkSweepable).
  * @param cow The collision object
  * @return The cast collision object
+ * @throws std::runtime_error naming the link when a shape, at any depth, is neither convex nor a compound
  */
 COW::Ptr makeCastCollisionObject(const COW::Ptr& cow);
 

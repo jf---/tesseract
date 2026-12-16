@@ -417,14 +417,14 @@ void BulletCastSimpleManager::contactTest(ContactResultMap& collisions, const Co
 
 void BulletCastSimpleManager::addCollisionObject(const COW::Ptr& cow)
 {
+  // Create cast collision object first: it throws for a shape that cannot be swept, before the link is registered
+  COW::Ptr cast_cow = makeCastCollisionObject(cow);
+  cast_cow->setUserPointer(&contact_test_data_);
+
   cow->setUserPointer(&contact_test_data_);
   const auto lid = cow->getLinkId();
   link2cow_[lid] = cow;
   collision_objects_.push_back(cow->getLinkId());
-
-  // Create cast collision object
-  COW::Ptr cast_cow = makeCastCollisionObject(cow);
-  cast_cow->setUserPointer(&contact_test_data_);
 
   // Add it to the cast map
   link2castcow_[lid] = cast_cow;
