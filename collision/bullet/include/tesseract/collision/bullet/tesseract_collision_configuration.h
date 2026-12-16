@@ -54,6 +54,16 @@ namespace tesseract::collision
 struct TesseractCollisionConfigurationInfo : public btDefaultCollisionConstructionInfo
 {
   /**
+   * @brief Default capacity of the persistent manifold pool and of the collision algorithm pool
+   * @details Bullet's default (4096 each, about 7 MB) is sized for a physics world. A manager and each of its clones
+   * allocate and initialize their own pools, which made a clone cost about 0.45 ms where FCL's costs 6 us. Once a pool
+   * is full the dispatcher allocates from the heap, and the managers' contact tests take the same time with a
+   * capacity of 1 as with 4096, so the pools default to the smallest capacity btPoolAllocator accepts. The pools
+   * cannot be dropped: btDefaultCollisionConfiguration creates 4096-element ones of its own when given none.
+   */
+  static constexpr int DEFAULT_POOL_SIZE{ 1 };
+
+  /**
    * @brief TesseractCollisionConfigurationInfo
    * @param create_pool_allocators Defer creation of pool allocators
    * @param share_pool_allocators Indicate if pool allocators should be shared amongst clones
