@@ -61,4 +61,12 @@ int FCLCollisionObjectWrapper::getShapeIndex() const
   return shape_index_;
 }
 
+void FCLCollisionObjectWrapper::setSubshapeIndex(int index) { subshape_index_ = index; }
+
+int FCLCollisionObjectWrapper::getSubshapeIndex() const { return subshape_index_; }
+
+void FCLCollisionObjectWrapper::setLocalOffset(const Eigen::Vector3d& offset) { local_offset_ = offset; }
+
+const Eigen::Vector3d& FCLCollisionObjectWrapper::getLocalOffset() const { return local_offset_; }
+
 }  // namespace tesseract::collision::fcl_internal

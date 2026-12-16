@@ -5,6 +5,7 @@ add_library(
   collision_fcl
   src/fcl_collision_geometry_cache.cpp
   src/fcl_discrete_managers.cpp
+  src/fcl_octree_contacts.cpp
   src/fcl_utils.cpp
   src/fcl_collision_object_wrapper.cpp)
 add_library(tesseract::collision_fcl ALIAS collision_fcl)

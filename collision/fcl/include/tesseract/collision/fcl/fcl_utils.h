@@ -125,7 +125,9 @@ public:
     world_pose_ = pose;
     for (auto& co : collision_objects_)
     {
-      co->setTransform(pose * shape_poses_[static_cast<std::size_t>(co->getShapeIndex())]);
+      Eigen::Isometry3d tf = pose * shape_poses_[static_cast<std::size_t>(co->getShapeIndex())];
+      tf.translation() = tf * co->getLocalOffset();
+      co->setTransform(tf);
       co->updateAABB();  // This a tesseract function that updates abb to take into account contact distance
     }
   }
@@ -181,7 +183,27 @@ public:
    */
   static int getShapeIndex(const fcl::CollisionObjectd* co);
 
+  /**
+   * @brief The subshape id a contact reports for @p co: its own primitive index if it has one, else FCL's
+   * @param co fcl collision object
+   * @param fcl_subshape The primitive index FCL reported for the contact
+   * @return The subshape id
+   */
+  static int getSubshapeIndex(const fcl::CollisionObjectd* co, int fcl_subshape);
+
 protected:
+  /**
+   * @brief Add a collision object for geometry @p shape_index, placed @p local_offset inside it.
+   * @param subshape_index The primitive index reported as a contact's subshape id, or -1 for FCL's own.
+   */
+  void addCollisionObject(std::size_t shape_index,
+                          const CollisionGeometryPtr& geometry,
+                          int subshape_index,
+                          const Eigen::Vector3d& local_offset);
+
+  /** @brief Add one sphere per occupied leaf of the sphere octree @p shape_index. */
+  void addSphereOctreeObjects(std::size_t shape_index);
+
   tesseract::common::LinkId link_id_;                             // integer link ID (hash of name)
   int type_id_{ -1 };                                             // user defined type id
   Eigen::Isometry3d world_pose_{ Eigen::Isometry3d::Identity() }; /**< @brief Collision Object World Transformation */
@@ -293,6 +315,19 @@ bool needsCollisionCheck(const CollisionObjectWrapper* cd1,
                          const CollisionObjectWrapper* cd2,
                          const tesseract::common::LinkIdPair& pair,
                          const std::shared_ptr<const tesseract::common::ContactAllowedValidator>& validator);
+
+/**
+ * @brief Refit the broadphase boxes of @p objects in @p manager
+ *
+ * FCL's incremental update keeps a node whose box compares equal to its object's, and AABB::equal is relative. A
+ * plane's box spans the largest double along its in-plane axes, so its norm overflows and any change compares
+ * equal: its node would keep the box of the pose and contact distance it was registered with. A batch holding a
+ * plane is refit in full instead.
+ * @param manager The broadphase manager holding @p objects
+ * @param objects The objects whose transform or contact distance changed
+ */
+void updateCollisionObjects(fcl::BroadPhaseCollisionManagerd& manager,
+                            const std::vector<CollisionObjectRawPtr>& objects);
 
 bool collisionCallback(fcl::CollisionObjectd* o1, fcl::CollisionObjectd* o2, void* data);
 
