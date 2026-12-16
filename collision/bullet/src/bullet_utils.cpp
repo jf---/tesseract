@@ -1433,10 +1433,14 @@ namespace
 /**
  * @brief Create the cast version of a collision shape, recursing into compound shapes
  * @param shape The collision shape
+ * @param link_id The link, named in the error for a shape that cannot be swept
  * @param collision_shape Takes ownership of every shape created below the returned top level shape
  * @return The cast version of the shape
+ * @throws std::runtime_error naming the link when a shape is neither convex nor a compound
  */
-std::shared_ptr<btCollisionShape> makeCastCollisionShape(btCollisionShape* shape, BulletCollisionShape& collision_shape)
+std::shared_ptr<btCollisionShape> makeCastCollisionShape(btCollisionShape* shape,
+                                                         const tesseract::common::LinkId& link_id,
+                                                         BulletCollisionShape& collision_shape)
 {
   if (btBroadphaseProxy::isConvex(shape->getShapeType()))
   {
@@ -1462,7 +1466,7 @@ std::shared_ptr<btCollisionShape> makeCastCollisionShape(btCollisionShape* shape
     for (int i = 0; i < compound->getNumChildShapes(); ++i)
     {
       std::shared_ptr<btCollisionShape> cast_child =
-          makeCastCollisionShape(compound->getChildShape(i), collision_shape);
+          makeCastCollisionShape(compound->getChildShape(i), link_id, collision_shape);
       collision_shape.children.push_back(cast_child);
       cast_compound->addChildShape(compound->getChildTransform(i), cast_child.get());
     }
@@ -1474,9 +1478,8 @@ std::shared_ptr<btCollisionShape> makeCastCollisionShape(btCollisionShape* shape
     return cast_compound;
   }
 
-  // LCOV_EXCL_START
-  throw std::runtime_error("I can only collision check convex shapes and compound shapes made of convex shapes");
-  // LCOV_EXCL_STOP
+  throw std::runtime_error("Link '" + link_id.name() + "': Bullet cannot sweep a '" + shape->getName() +
+                           "' shape; only convex shapes and compounds of them can be cast");
 }
 
 /**
@@ -1525,7 +1528,8 @@ COW::Ptr makeCastCollisionObject(const COW::Ptr& cow)
   COW::Ptr new_cow = cow->clone();
 
   auto collision_shape = std::make_shared<BulletCollisionShape>();
-  collision_shape->top_level = makeCastCollisionShape(new_cow->getCollisionShape(), *collision_shape);
+  collision_shape->top_level =
+      makeCastCollisionShape(new_cow->getCollisionShape(), new_cow->getLinkId(), *collision_shape);
 
   new_cow->manage(collision_shape);
   new_cow->setCollisionShape(collision_shape->top_level.get());

@@ -470,6 +470,7 @@ struct CastCollisionCollector : public btCollisionWorld::ContactResultCallback
  * same order and with the same child transforms, at any depth of nesting.
  * @param cow The collision object
  * @return The cast collision object
+ * @throws std::runtime_error naming the link when a shape, at any depth, is neither convex nor a compound
  */
 COW::Ptr makeCastCollisionObject(const COW::Ptr& cow);
 
