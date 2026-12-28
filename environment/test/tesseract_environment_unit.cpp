@@ -8,6 +8,7 @@ TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 #include <omp.h>
 #include <cmath>
 #include <fstream>
+#include <limits>
 TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
 #include <tesseract/urdf/urdf_parser.h>
@@ -17,6 +18,7 @@ TESSERACT_COMMON_IGNORE_WARNINGS_POP
 #include <tesseract/geometry/impl/box.h>
 #include <tesseract/geometry/impl/sphere.h>
 
+#include <tesseract/common/kinematic_limits.h>
 #include <tesseract/common/resource_locator.h>
 #include <tesseract/common/manipulator_info.h>
 #include <tesseract/common/utils.h>
@@ -28,6 +30,7 @@ TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
 #include <tesseract/state_solver/state_solver.h>
 #include <tesseract/state_solver/kdl/kdl_state_solver.h>
+#include <tesseract/state_solver/ofkt/ofkt_state_solver.h>
 
 #include <tesseract/kinematics/joint_group.h>
 #include <tesseract/kinematics/kinematic_group.h>
@@ -1666,6 +1669,281 @@ TEST(TesseractEnvironmentUnit, EnvChangeCollisionMarginsCommandUnit)  // NOLINT
     EXPECT_NEAR(env->getDiscreteContactManager()->getCollisionMarginData().getDefaultCollisionMargin(), 0.1, 1e-6);
     EXPECT_NEAR(env->getContinuousContactManager()->getCollisionMarginData().getDefaultCollisionMargin(), 0.1, 1e-6);
   }
+}
+
+TEST(TesseractEnvironmentUnit, EnvRejectInvalidJointEditsUnit)  // NOLINT
+{
+  Environment env;
+  ASSERT_TRUE(env.init(*getSubSceneGraph()));
+  Link link("tip");
+  Joint joint("motion");
+  joint.parent_link_id = env.getRootLinkId();
+  joint.child_link_id = link.getId();
+  joint.type = JointType::PRISMATIC;
+  joint.axis = 2 * Eigen::Vector3d::UnitX();
+  joint.limits = std::make_shared<JointLimits>(-1, 1, 1, 2, 3, 4);
+  ASSERT_TRUE(env.applyCommand(std::make_shared<AddLinkCommand>(link, joint)));
+  env.setState(SceneState::JointValues{ { "motion", 0.5 } });
+
+  const auto original_link = env.getLink("tip");
+  const auto original_joint = env.getJoint("motion");
+  const auto history = env.getCommandHistory();
+  const auto revision = env.getRevision();
+  const auto pose = env.getLinkTransform("tip");
+  const auto limits = env.getStateSolver()->getLimits();
+  ASSERT_EQ(pose.translation().x(), 0.5);
+  const auto reject = [&](const Command::ConstPtr& cmd) {
+    SCOPED_TRACE(static_cast<int>(cmd->getType()));
+    EXPECT_FALSE(env.applyCommand(cmd));
+    EXPECT_EQ(env.getLink("tip"), original_link);
+    EXPECT_EQ(env.getJoint("motion"), original_joint);
+    EXPECT_EQ(env.getRevision(), revision);
+    EXPECT_EQ(env.getCommandHistory(), history);
+    EXPECT_EQ(env.getLinkTransform("tip").matrix(), pose.matrix());
+    EXPECT_EQ(env.getStateSolver()->getLimits().joint_limits, limits.joint_limits);
+  };
+
+  joint.axis.setZero();
+  reject(std::make_shared<ReplaceJointCommand>(joint));
+  joint.axis.x() = std::numeric_limits<double>::infinity();
+  reject(std::make_shared<AddLinkCommand>(link, joint, true));
+  joint.parent_link_id = "subgraph_link_1";
+  joint.type = JointType::CONTINUOUS;
+  joint.axis.x() = std::numeric_limits<double>::quiet_NaN();
+  reject(std::make_shared<MoveLinkCommand>(joint));
+  joint.axis = Eigen::Vector3d::UnitY();
+  joint.type = JointType::REVOLUTE;
+  joint.limits.reset();
+  reject(std::make_shared<ReplaceJointCommand>(joint));
+  reject(std::make_shared<AddLinkCommand>(link, joint, true));
+  reject(std::make_shared<MoveLinkCommand>(joint));
+
+  Joint fresh = joint.clone("fresh_joint");
+  fresh.type = JointType::PRISMATIC;
+  fresh.child_link_id = "fresh";
+  reject(std::make_shared<AddLinkCommand>(Link("fresh"), fresh));
+  EXPECT_EQ(env.getLink("fresh"), nullptr);
+
+  joint.limits = std::make_shared<JointLimits>(-1, 1, 1, 2, 3, 4);
+  ASSERT_TRUE(env.applyCommand(std::make_shared<MoveLinkCommand>(joint)));
+  EXPECT_EQ(env.getJoint("motion")->parent_link_id, joint.parent_link_id);
+}
+
+TEST(TesseractEnvironmentUnit, EnvRejectInvalidStoredJointMoveUnit)  // NOLINT
+{
+  auto graph = getSubSceneGraph();
+  Joint joint("motion");
+  joint.parent_link_id = graph->getRoot();
+  joint.child_link_id = "tip";
+  joint.type = JointType::PRISMATIC;
+  joint.axis.setZero();
+  joint.limits = std::make_shared<JointLimits>(-1, 1, 1, 2, 3, 4);
+  ASSERT_TRUE(graph->addLink(Link("tip"), joint));
+  Environment env;
+  ASSERT_TRUE(env.init(*graph));
+  const auto history = env.getCommandHistory();
+  const auto revision = env.getRevision();
+  const auto pose = env.getLinkTransform("tip");
+  EXPECT_FALSE(env.applyCommand(std::make_shared<MoveJointCommand>("motion", "subgraph_link_1")));
+  EXPECT_EQ(env.getJoint("motion")->parent_link_id, graph->getRoot());
+  EXPECT_EQ(env.getRevision(), revision);
+  EXPECT_EQ(env.getCommandHistory(), history);
+  EXPECT_EQ(env.getLinkTransform("tip").matrix(), pose.matrix());
+}
+
+TEST(TesseractEnvironmentUnit, EnvContinuousJointLimitsUnit)  // NOLINT
+{
+  for (bool missing : { false, true })
+  {
+    SCOPED_TRACE(missing);
+    Environment env;
+    ASSERT_TRUE(env.init(*getSubSceneGraph()));
+    Link link("tip");
+    Joint joint("spin");
+    joint.type = JointType::CONTINUOUS;
+    joint.parent_link_id = env.getRootLinkId();
+    joint.child_link_id = link.getId();
+    if (!missing)
+      joint.limits = std::make_shared<JointLimits>(0, 0, 1, 5, 3, 4);
+
+    Commands commands{ std::make_shared<AddLinkCommand>(link, joint),
+                       std::make_shared<ReplaceJointCommand>(joint),
+                       std::make_shared<AddLinkCommand>(link, joint, true) };
+    joint.parent_link_id = "subgraph_link_1";
+    commands.push_back(std::make_shared<MoveLinkCommand>(joint));
+    for (const auto& cmd : commands)
+    {
+      SCOPED_TRACE(static_cast<int>(cmd->getType()));
+      ASSERT_TRUE(env.applyCommand(cmd));
+      const auto limits = env.getJointLimits("spin");
+      ASSERT_NE(limits, nullptr);
+      ASSERT_EQ(limits->lower, -4 * M_PI);
+      ASSERT_EQ(limits->upper, 4 * M_PI);
+      const auto solver = env.getStateSolver()->getLimits();
+      ASSERT_EQ(solver.joint_limits.rows(), 1);
+      ASSERT_EQ(solver.joint_limits(0, 0), limits->lower);
+      ASSERT_EQ(solver.joint_limits(0, 1), limits->upper);
+      EXPECT_EQ(solver.velocity_limits(0, 1), missing ? 2 : 5);
+    }
+
+    // Moving by ID reinserts the joint, so the graph normalizes adjacent bounds again.
+    const auto narrow = std::make_shared<ChangeJointPositionLimitsCommand>("spin", 1, std::nextafter(1.0, 2.0));
+    ASSERT_TRUE(env.applyCommand(narrow));
+    ASSERT_TRUE(env.applyCommand(std::make_shared<MoveJointCommand>("spin", env.getRootLinkId())));
+    const auto solver = env.getStateSolver()->getLimits();
+    EXPECT_EQ(solver.joint_limits(0, 0), -4 * M_PI);
+    EXPECT_EQ(solver.joint_limits(0, 1), 4 * M_PI);
+  }
+}
+
+namespace
+{
+class Reparent : public ::testing::TestWithParam<const char*>
+{
+protected:
+  SceneGraph graph{ "chain" };
+  Joint joint;
+  bool allowed{ false };
+
+  void SetUp() override
+  {
+    LinkId parent("world");
+    ASSERT_TRUE(graph.addLink(Link(parent)));
+    for (const char* child : { "mount", "arm", "wrist", "tip" })
+    {
+      Joint edge(std::string(child) + "_joint");
+      edge.type = JointType::FIXED;
+      edge.parent_link_id = parent;
+      edge.child_link_id = child;
+      edge.parent_to_joint_origin_transform.translation().x() = 1;
+      ASSERT_TRUE(graph.addLink(Link(child), edge));
+      parent = edge.child_link_id;
+    }
+    ASSERT_TRUE(graph.isTree());
+    const auto arm = graph.getJoint("arm_joint");
+    ASSERT_NE(arm, nullptr);
+    joint = arm->clone();
+    joint.parent_link_id = GetParam();
+    allowed = joint.parent_link_id == "world";
+  }
+
+  void checkCommand(const Command::ConstPtr& cmd) const
+  {
+    int events = 0;
+    Environment env;
+    ASSERT_TRUE(env.init(graph));
+    const auto held = env.getJoint("arm_joint");
+    ASSERT_NE(held, nullptr);
+    const auto revision = env.getRevision();
+    const auto stamp = env.getTimestamp();
+    auto history = env.getCommandHistory();
+    env.addEventCallback(0, [&events](const Event&) { ++events; });
+
+    bool applied = false;
+    EXPECT_NO_THROW(applied = env.applyCommand(cmd));
+    EXPECT_EQ(applied, allowed);
+    if (allowed)
+      history.push_back(cmd);
+    else
+    {
+      EXPECT_EQ(env.getJoint("arm_joint"), held);
+      EXPECT_EQ(env.getTimestamp(), stamp);
+      EXPECT_EQ(events, 0);
+    }
+    EXPECT_EQ(env.getCommandHistory(), history);
+    EXPECT_EQ(env.getRevision(), revision + (allowed ? 1 : 0));
+    const auto live = env.getSceneGraph();
+    ASSERT_TRUE(live->isTree());
+    const auto inbound = live->getInboundJoints("arm");
+    ASSERT_EQ(inbound.size(), 1U);
+    EXPECT_EQ(inbound.front(), env.getJoint("arm_joint"));
+    EXPECT_EQ(inbound.front()->parent_link_id, LinkId(allowed ? "world" : "mount"));
+    EXPECT_EQ(env.getLinkTransform("tip").translation().x(), allowed ? 3.0 : 4.0);
+    const OFKTStateSolver rebuilt(*live);
+    EXPECT_EQ(env.getState().link_transforms.at("tip").matrix(), rebuilt.getLinkTransform("tip").matrix());
+  }
+
+  template <typename Apply>
+  void checkSolver(Apply apply) const
+  {
+    OFKTStateSolver solver(graph);
+    const auto links = solver.getLinkIds();
+    const auto joints = solver.getJointIds();
+    EXPECT_EQ(apply(solver), allowed);
+    if (!allowed)
+    {
+      EXPECT_EQ(solver.getLinkIds(), links);
+      EXPECT_EQ(solver.getJointIds(), joints);
+    }
+    EXPECT_EQ(solver.getStaticLinkIds().size(), links.size());
+    EXPECT_EQ(solver.getLinkTransform("tip").translation().x(), allowed ? 3.0 : 4.0);
+    Eigen::Isometry3d shift = Eigen::Isometry3d::Identity();
+    shift.translation().x() = 2;
+    ASSERT_TRUE(solver.changeJointOrigin("mount_joint", shift));
+    EXPECT_EQ(solver.getLinkTransform("tip").translation().x(), allowed ? 3.0 : 5.0);
+  }
+};
+
+TEST_P(Reparent, EnvReplaceJoint) { checkCommand(std::make_shared<ReplaceJointCommand>(joint)); }
+TEST_P(Reparent, EnvMoveLink) { checkCommand(std::make_shared<MoveLinkCommand>(joint)); }
+TEST_P(Reparent, EnvMoveJoint)
+{
+  checkCommand(std::make_shared<MoveJointCommand>(joint.getId(), joint.parent_link_id));
+}
+
+TEST_P(Reparent, OFKTReplaceJoint)
+{
+  checkSolver([&](auto& solver) { return solver.replaceJoint(joint); });
+}
+TEST_P(Reparent, OFKTMoveLink)
+{
+  checkSolver([&](auto& solver) { return solver.moveLink(joint); });
+}
+TEST_P(Reparent, OFKTMoveJoint)
+{
+  checkSolver([&](auto& solver) { return solver.moveJoint(joint.getId(), joint.parent_link_id); });
+}
+
+INSTANTIATE_TEST_SUITE_P(Parent, Reparent, ::testing::Values("missing", "arm", "tip", "world"), [](const auto& info) {
+  return std::string(info.param);
+});
+}  // namespace
+
+TEST(TesseractEnvironmentUnit, ReplaceJointSolverRejectionPreservesGraph)
+{
+  Environment env;
+  ASSERT_TRUE(env.init(*getSubSceneGraph()));
+  const auto held = env.getJoint("subgraph_joint1");
+  ASSERT_NE(held, nullptr);
+  Joint joint = held->clone();
+  joint.type = JointType::REVOLUTE;
+  joint.limits = std::make_shared<JointLimits>(-1, 1, 1, 1, 1, 1);
+  joint.axis.setZero();
+  bool applied = false;
+  EXPECT_NO_THROW(applied = env.applyCommand(std::make_shared<ReplaceJointCommand>(joint)));
+  EXPECT_FALSE(applied);
+  EXPECT_EQ(env.getJoint(joint.getId()), held);
+  EXPECT_EQ(env.getSceneGraph()->getActiveJoints().size(), env.getActiveJointIds().size());
+
+  joint.axis = Eigen::Vector3d::UnitX();
+  ASSERT_TRUE(env.applyCommand(std::make_shared<ReplaceJointCommand>(joint)));
+  EXPECT_EQ(env.getActiveJointIds(), std::vector<JointId>{ joint.getId() });
+}
+
+TEST(TesseractEnvironmentUnit, OFKTAddLinkRejectsMissingParent)
+{
+  OFKTStateSolver solver(*getSubSceneGraph());
+  Joint joint("sensor_joint");
+  joint.type = JointType::FIXED;
+  joint.child_link_id = "sensor";
+  joint.parent_link_id = "missing";
+  ASSERT_FALSE(solver.addLink(Link("sensor"), joint));
+  EXPECT_FALSE(solver.hasLinkId("missing"));
+  EXPECT_FALSE(solver.hasLinkId("sensor"));
+
+  joint.parent_link_id = solver.getBaseLinkId();
+  ASSERT_TRUE(solver.addLink(Link("sensor"), joint));
+  EXPECT_TRUE(solver.hasLinkId("sensor"));
 }
 
 TEST(TesseractEnvironmentUnit, EnvMoveJointCommandUnit)  // NOLINT

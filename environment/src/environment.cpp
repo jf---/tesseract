@@ -65,6 +65,7 @@
 #include <tesseract/collision/contact_managers_plugin_factory.h>
 #include <tesseract/common/collision_margin_data.h>
 
+#include <cmath>
 #include <mutex>
 #include <unordered_set>
 #include <utility>
@@ -73,6 +74,23 @@ namespace tesseract::environment
 {
 namespace
 {
+bool isValidCommandJoint(const tesseract::scene_graph::Joint::ConstPtr& joint)
+{
+  using tesseract::scene_graph::JointType;
+  if (!joint)
+    return false;
+
+  const auto type = joint->type;
+  if (type == JointType::FIXED || type == JointType::FLOATING)
+    return true;
+  if (type != JointType::REVOLUTE && type != JointType::PRISMATIC && type != JointType::CONTINUOUS)
+    return false;
+
+  // SceneGraph supplies continuous limits on insertion. OFKT normalizes the axis by its norm.
+  const double norm = joint->axis.norm();
+  return (type == JointType::CONTINUOUS || joint->limits) && std::isfinite(norm) && norm > 0;
+}
+
 /**
  * @brief Apply a state's link transforms to a continuous manager
  *
@@ -1130,6 +1148,7 @@ bool Environment::Implementation::removeLinkHelper(const common::LinkId& id)
 
 bool Environment::Implementation::applyCommandsHelper(const std::vector<std::shared_ptr<const Command>>& commands)
 {
+  const int previous_revision = revision;
   bool success = true;
   for (const auto& command : commands)
   {
@@ -1285,6 +1304,11 @@ bool Environment::Implementation::applyCommandsHelper(const std::vector<std::sha
     if (!success)
       break;
   }
+
+  // A rejected first command leaves observers and the state timestamp untouched.
+  // A successful prefix of a batch still advances the revision.
+  if (revision == previous_revision)
+    return success;
 
   // Update the solver revision to match environment
   state_solver->setRevision(revision);
@@ -1532,6 +1556,9 @@ bool Environment::Implementation::applyAddLinkCommandHelper(
 
   if (joint != nullptr)
   {
+    if (!isValidCommandJoint(joint))
+      return false;
+
     joint_id = joint->getId();
     joint_exists = (scene_graph->getJoint(joint_id) != nullptr);
   }
@@ -1589,32 +1616,13 @@ bool Environment::Implementation::applyAddLinkCommandHelper(
       return false;
     }
 
+    // The existing link is replaceable. Validate the edge before replacing either object.
+    if (!scene_graph->moveLink(*joint))
+      return false;
     if (!scene_graph->addLink(*link, true))
-      return false;
+      throw std::runtime_error("Environment, failed to replace an existing link.");
 
-    if (!scene_graph->removeJoint(joint_id))
-    {
-      // Replace with original link
-      if (!scene_graph->addLink(*orig_link, true))
-        throw std::runtime_error("Environment: Failed to replace link and joint and reset to original state.");
-
-      return false;
-    }
-
-    if (!scene_graph->addJoint(*joint))
-    {
-      // Replace with original link
-      if (!scene_graph->addLink(*orig_link, true))
-        throw std::runtime_error("Environment: Failed to replace link and joint reset to original state.");
-
-      // Replace with original link
-      if (!scene_graph->addJoint(*orig_joint))
-        throw std::runtime_error("Environment: Failed to replace link and joint and reset to original state.");
-
-      return false;
-    }
-
-    if (!state_solver->replaceJoint(*joint))
+    if (!state_solver->replaceJoint(*scene_graph->getJoint(joint_id)))
       throw std::runtime_error("Environment, failed to replace link and joint in state solver.");
   }
   else if (!link_exists && !joint)
@@ -1636,7 +1644,7 @@ bool Environment::Implementation::applyAddLinkCommandHelper(
     if (!scene_graph->addLink(*link, *joint))
       return false;
 
-    if (!state_solver->addLink(*link, *joint))
+    if (!state_solver->addLink(*link, *scene_graph->getJoint(joint_id)))
       throw std::runtime_error("Environment, failed to add link and joint in state solver.");
   }
 
@@ -1673,10 +1681,11 @@ bool Environment::Implementation::applyAddLinkCommandHelper(
 
 bool Environment::Implementation::applyMoveLinkCommand(const std::shared_ptr<const MoveLinkCommand>& cmd)
 {
-  if (!scene_graph->moveLink(*cmd->getJoint()))
+  const auto& joint = cmd->getJoint();
+  if (!isValidCommandJoint(joint) || !scene_graph->moveLink(*joint))
     return false;
 
-  if (!state_solver->moveLink(*cmd->getJoint()))
+  if (!state_solver->moveLink(*scene_graph->getJoint(joint->getId())))
     throw std::runtime_error("Environment, failed to move link in state solver.");
 
   ++revision;
@@ -1687,11 +1696,17 @@ bool Environment::Implementation::applyMoveLinkCommand(const std::shared_ptr<con
 
 bool Environment::Implementation::applyMoveJointCommand(const std::shared_ptr<const MoveJointCommand>& cmd)
 {
-  if (!scene_graph->moveJoint(cmd->getJointId(), cmd->getParentLink()))
+  const auto joint = scene_graph->getJoint(cmd->getJointId());
+  if (!isValidCommandJoint(joint) || !scene_graph->moveJoint(cmd->getJointId(), cmd->getParentLink()))
     return false;
 
   if (!state_solver->moveJoint(cmd->getJointId(), cmd->getParentLink()))
     throw std::runtime_error("Environment, failed to move joint in state solver.");
+
+  // moveJoint reinserts the same joint and can normalize its continuous bounds.
+  if (joint->type == tesseract::scene_graph::JointType::CONTINUOUS &&
+      !state_solver->changeJointPositionLimits(joint->getId(), joint->limits->lower, joint->limits->upper))
+    throw std::runtime_error("Environment, failed to update moved joint limits in state solver.");
 
   ++revision;
   commands.push_back(cmd);
@@ -1737,6 +1752,9 @@ bool Environment::Implementation::applyRemoveJointCommand(const std::shared_ptr<
 
 bool Environment::Implementation::applyReplaceJointCommand(const std::shared_ptr<const ReplaceJointCommand>& cmd)
 {
+  if (!isValidCommandJoint(cmd->getJoint()))
+    return false;
+
   tesseract::scene_graph::Joint::ConstPtr current_joint = scene_graph->getJoint(cmd->getJoint()->getId());
   if (current_joint == nullptr)
   {
@@ -1751,19 +1769,10 @@ bool Environment::Implementation::applyReplaceJointCommand(const std::shared_ptr
     return false;
   }
 
-  if (!scene_graph->removeJoint(cmd->getJoint()->getId()))
+  if (!scene_graph->moveLink(*cmd->getJoint()))
     return false;
 
-  if (!scene_graph->addJoint(*cmd->getJoint()))
-  {
-    // Add old joint back
-    if (!scene_graph->addJoint(*current_joint))
-      throw std::runtime_error("Environment: Failed to add old joint back when replace failed!");
-
-    return false;
-  }
-
-  if (!state_solver->replaceJoint(*cmd->getJoint()))
+  if (!state_solver->replaceJoint(*scene_graph->getJoint(current_joint->getId())))
     throw std::runtime_error("Environment, failed to replace joint in state solver.");
 
   ++revision;
@@ -2404,7 +2413,10 @@ bool Environment::applyCommands(const std::vector<std::shared_ptr<const Command>
   bool success{ false };
   {
     std::unique_lock<std::shared_mutex> lock(mutex_);
+    const int previous_revision = impl_->revision;
     success = impl_->applyCommandsHelper(commands);
+    if (impl_->revision == previous_revision)
+      return success;
   }
   std::shared_lock<std::shared_mutex> lock(mutex_);
   impl_->triggerCallbacks();

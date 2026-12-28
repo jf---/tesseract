@@ -268,6 +268,9 @@ bool SceneGraph::addLink(const Link& link, bool replace_allowed)
 
 bool SceneGraph::addLink(const Link& link, const Joint& joint)
 {
+  if (joint.child_link_id != link.getId() || getLink(joint.parent_link_id) == nullptr)
+    return false;
+
   if (getLink(link.getId()) != nullptr)
   {
     TESSERACT_LOG_WARN("Tried to add link ({}) with same name as an existing link.", link.getName());
@@ -284,7 +287,10 @@ bool SceneGraph::addLink(const Link& link, const Joint& joint)
     return false;  // LCOV_EXCL_LINE
 
   if (!addJointHelper(std::make_shared<Joint>(joint.clone())))
-    return false;  // LCOV_EXCL_LINE
+  {
+    removeLink(link.getId());
+    return false;
+  }
 
   return true;
 }
@@ -557,6 +563,10 @@ bool SceneGraph::moveJoint(const common::JointId& id, const common::LinkId& pare
   }
 
   Joint::Ptr joint = found_joint->second.first;
+  const auto subtree = getLinkChildrenHelper(link_map_.at(joint->child_link_id).second);
+  if (std::find(subtree.begin(), subtree.end(), parent_link_id) != subtree.end())
+    return false;
+
   if (!removeJoint(id))
     return false;
 

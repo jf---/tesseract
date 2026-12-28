@@ -808,6 +808,31 @@ TEST(TesseractSceneGraphUnit, TesseractSceneGraphChangeJointJerkLimitsUnit)  // 
   EXPECT_FALSE(g.changeJointJerkLimits("joint_3", 20));
 }
 
+TEST(TesseractSceneGraphUnit, RejectCycleAndInvalidNewLinkBeforeMutation)  // NOLINT
+{
+  using namespace tesseract::scene_graph;
+  SceneGraph graph = createTestSceneGraph();
+  const auto held = graph.getJoint("joint_4");
+  ASSERT_NE(held, nullptr);
+  const auto parent = held->parent_link_id;
+  EXPECT_FALSE(graph.moveJoint(held->getId(), held->child_link_id));
+  EXPECT_EQ(graph.getJoint(held->getId()), held);
+  EXPECT_EQ(held->parent_link_id, parent);
+  EXPECT_TRUE(graph.isTree());
+
+  Joint edge("new_joint");
+  edge.type = JointType::FIXED;
+  edge.child_link_id = "new_link";
+  edge.parent_link_id = "missing";
+  EXPECT_FALSE(graph.addLink(Link("new_link"), edge));
+  EXPECT_EQ(graph.getLink("new_link"), nullptr);
+  edge.parent_link_id = parent;
+  edge.child_link_id = "link_4";
+  EXPECT_FALSE(graph.addLink(Link("other_link"), edge));
+  EXPECT_EQ(graph.getLink("other_link"), nullptr);
+  EXPECT_TRUE(graph.isTree());
+}
+
 TEST(TesseractSceneGraphUnit, TesseractSceneGraphMoveJointUnit)  // NOLINT
 {
   using namespace tesseract::scene_graph;

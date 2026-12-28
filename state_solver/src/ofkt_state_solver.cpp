@@ -43,6 +43,7 @@ TESSERACT_COMMON_IGNORE_WARNINGS_POP
 #include <tesseract/common/utils.h>
 
 #include <mutex>
+#include <unordered_set>
 #include <stdexcept>
 #include <string>
 
@@ -239,15 +240,37 @@ void OFKTStateSolver::clear()
   root_ = nullptr;
 }
 
+static void validateScalarJointId(const SceneState& state, const JointId& id)
+{
+  if (state.joints.count(id) == 0)
+    throw std::runtime_error("OFKTStateSolver::setState: scalar-joint id '" + id.name() +
+                             "' is not registered with this scene");
+}
+
+static void validateFloatingJointIds(const SceneState& state, const tesseract::common::JointIdTransformMap& values)
+{
+  for (const auto& [id, pose] : values)
+  {
+    if (state.floating_joints.count(id) == 0)
+      throw std::runtime_error("OFKTStateSolver::setState: floating-joint id '" + id.name() +
+                               "' is not registered with this scene");
+    if (!pose.matrix().allFinite())
+      throw std::runtime_error("OFKTStateSolver::setState: nonfinite pose for '" + id.name() + "'");
+  }
+}
+
 void OFKTStateSolver::setState(const Eigen::Ref<const Eigen::VectorXd>& joint_values,
                                const tesseract::common::JointIdTransformMap& floating_joint_values)
 {
   std::unique_lock<std::shared_mutex> lock(mutex_);
-  assert(active_joint_ids_.size() == static_cast<std::size_t>(joint_values.size()));
+  if (active_joint_ids_.size() != static_cast<std::size_t>(joint_values.size()) || !joint_values.allFinite())
+    throw std::runtime_error("OFKTStateSolver::setState: expected one finite value per active joint");
+  validateFloatingJointIds(current_state_, floating_joint_values);
+
   for (std::size_t i = 0; i < active_joint_ids_.size(); ++i)
   {
-    nodes_[active_joint_ids_[i]]->storeJointValue(joint_values(static_cast<long>(i)));
-    current_state_.joints[active_joint_ids_[i]] = joint_values(static_cast<long>(i));
+    nodes_.at(active_joint_ids_[i])->storeJointValue(joint_values(static_cast<long>(i)));
+    current_state_.joints.at(active_joint_ids_[i]) = joint_values(static_cast<long>(i));
   }
 
   applyFloatingAndUpdate(floating_joint_values);
@@ -257,11 +280,18 @@ void OFKTStateSolver::setState(const SceneState::JointValues& joint_values,
                                const tesseract::common::JointIdTransformMap& floating_joint_values)
 {
   std::unique_lock<std::shared_mutex> lock(mutex_);
+  for (const auto& [id, value] : joint_values)
+  {
+    validateScalarJointId(current_state_, id);
+    if (!std::isfinite(value))
+      throw std::runtime_error("OFKTStateSolver::setState: nonfinite value for '" + id.name() + "'");
+  }
+  validateFloatingJointIds(current_state_, floating_joint_values);
 
   for (const auto& [joint_id, value] : joint_values)
   {
-    nodes_[joint_id]->storeJointValue(value);
-    current_state_.joints[joint_id] = value;
+    nodes_.at(joint_id)->storeJointValue(value);
+    current_state_.joints.at(joint_id) = value;
   }
 
   applyFloatingAndUpdate(floating_joint_values);
@@ -272,11 +302,21 @@ void OFKTStateSolver::setState(const std::vector<tesseract::common::JointId>& jo
                                const tesseract::common::JointIdTransformMap& floating_joint_values)
 {
   std::unique_lock<std::shared_mutex> lock(mutex_);
-  assert(joint_ids.size() == static_cast<std::size_t>(joint_values.size()));
+  if (joint_ids.size() != static_cast<std::size_t>(joint_values.size()) || !joint_values.allFinite())
+    throw std::runtime_error("OFKTStateSolver::setState: expected one finite value per named joint");
+  std::unordered_set<JointId> seen;
+  for (const auto& id : joint_ids)
+  {
+    validateScalarJointId(current_state_, id);
+    if (!seen.insert(id).second)
+      throw std::runtime_error("OFKTStateSolver::setState: duplicate joint '" + id.name() + "'");
+  }
+  validateFloatingJointIds(current_state_, floating_joint_values);
+
   for (std::size_t i = 0; i < joint_ids.size(); ++i)
   {
-    nodes_[joint_ids[i]]->storeJointValue(joint_values(static_cast<long>(i)));
-    current_state_.joints[joint_ids[i]] = joint_values(static_cast<long>(i));
+    nodes_.at(joint_ids[i])->storeJointValue(joint_values(static_cast<long>(i)));
+    current_state_.joints.at(joint_ids[i]) = joint_values(static_cast<long>(i));
   }
 
   applyFloatingAndUpdate(floating_joint_values);
@@ -285,14 +325,17 @@ void OFKTStateSolver::setState(const std::vector<tesseract::common::JointId>& jo
 void OFKTStateSolver::setState(const tesseract::common::JointIdTransformMap& floating_joint_values)
 {
   std::unique_lock<std::shared_mutex> lock(mutex_);
+  validateFloatingJointIds(current_state_, floating_joint_values);
   applyFloatingAndUpdate(floating_joint_values);
 }
 
 void OFKTStateSolver::applyFloatingAndUpdate(const tesseract::common::JointIdTransformMap& floating_joint_values)
 {
-  overlayFloatingJointsOrThrow(current_state_.floating_joints, floating_joint_values, "OFKTStateSolver::setState");
   for (const auto& [joint_id, transform] : floating_joint_values)
-    nodes_[joint_id]->setStaticTransformation(transform);
+  {
+    current_state_.floating_joints.at(joint_id) = transform;
+    nodes_.at(joint_id)->setStaticTransformation(transform);
+  }
 
   update(root_.get(), false);
 }
@@ -582,9 +625,31 @@ tesseract::common::KinematicLimits OFKTStateSolver::getLimits() const
   return limits_;
 }
 
+// Follow parent links while the solver's write lock protects the tree. Reject
+// before moveLinkHelper can detach the old node or invalidate its descendants.
+static bool createsCycle(const OFKTNode* child, const OFKTNode* parent)
+{
+  for (const auto* node = parent; node != nullptr; node = node->getParent())
+    if (node == child)
+      return true;
+  return false;
+}
+
+static bool validSolverJoint(const Joint& joint)
+{
+  if (joint.type == JointType::FIXED || joint.type == JointType::FLOATING)
+    return true;
+  if (joint.type != JointType::REVOLUTE && joint.type != JointType::CONTINUOUS && joint.type != JointType::PRISMATIC)
+    return false;
+  const double axis_norm = joint.axis.norm();
+  return joint.limits && std::isfinite(axis_norm) && axis_norm > 0;
+}
+
 bool OFKTStateSolver::addLink(const Link& link, const Joint& joint)
 {
   std::unique_lock<std::shared_mutex> lock(mutex_);
+  if (link.getId() != joint.child_link_id || link_map_.count(joint.parent_link_id) == 0 || !validSolverJoint(joint))
+    return false;
   if (link_map_.find(link.getId()) != link_map_.end())
   {
     return false;
@@ -633,26 +698,8 @@ bool OFKTStateSolver::replaceJoint(const Joint& joint)
     return false;
   }
 
-  if (joint.type != JointType::FIXED && joint.type != JointType::FLOATING)
-  {
-    if (joint.type != JointType::REVOLUTE && joint.type != JointType::CONTINUOUS && joint.type != JointType::PRISMATIC)
-    {
-      TESSERACT_LOG_ERROR("OFKTStateSolver, unsupported replacement joint type for '{}'!", joint.getName());
-      return false;
-    }
-    if (!joint.limits)
-    {
-      TESSERACT_LOG_ERROR("OFKTStateSolver, replacement joint '{}' requires limits!", joint.getName());
-      return false;
-    }
-    // Both the in-place and reparenting paths normalize the axis using its Euclidean norm.
-    const double axis_norm = joint.axis.norm();
-    if (!std::isfinite(axis_norm) || axis_norm == 0)
-    {
-      TESSERACT_LOG_ERROR("OFKTStateSolver, invalid axis of replacement joint '{}'!", joint.getName());
-      return false;
-    }
-  }
+  if (!validSolverJoint(joint) || createsCycle(it->second.get(), link_map_.at(joint.parent_link_id)))
+    return false;
 
   std::vector<JointLimits::ConstPtr> new_joint_limits;
   replaceJointHelper(new_joint_limits, joint);
@@ -679,6 +726,12 @@ bool OFKTStateSolver::moveLink(const Joint& joint)
                         joint.parent_link_id.name());
     return false;
   }
+
+  const auto* child = link_map_.at(joint.child_link_id);
+  const auto existing = nodes_.find(joint.getId());
+  if (child == root_.get() || (existing != nodes_.end() && existing->second.get() != child) ||
+      !validSolverJoint(joint) || createsCycle(child, link_map_.at(joint.parent_link_id)))
+    return false;
 
   std::vector<JointLimits::ConstPtr> new_joint_limits;
   moveLinkHelper(new_joint_limits, joint);
@@ -772,8 +825,10 @@ bool OFKTStateSolver::moveJoint(const JointId& joint_id, const LinkId& parent_li
   }
 
   auto& n = it->second;
+  OFKTNode* new_parent = link_map_.at(parent_link_id);
+  if (createsCycle(n.get(), new_parent))
+    return false;
   n->getParent()->removeChild(n.get());
-  OFKTNode* new_parent = link_map_[parent_link_id];
   n->setParent(new_parent);
   new_parent->addChild(n.get());
 
@@ -1014,7 +1069,7 @@ bool OFKTStateSolver::updateRequired(Eigen::Isometry3d& updated_parent_world_tf,
   }
 
   double jv = joints.at(node->getJointId());
-  if (!tesseract::common::almostEqualRelativeAndAbs(node->getJointValue(), jv, 1e-8))
+  if (node->getJointValue() != jv)
   {
     updated_parent_world_tf = parent_world_tf * node->computeLocalTransformation(jv);
     return true;

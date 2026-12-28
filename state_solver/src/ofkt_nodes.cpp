@@ -29,7 +29,9 @@
 
 #include <tesseract/state_solver/ofkt/ofkt_nodes.h>
 #include <tesseract/scene_graph/joint.h>
-#include <tesseract/common/utils.h>
+#include <algorithm>
+#include <stdexcept>
+#include <utility>
 
 namespace tesseract::scene_graph
 {
@@ -70,7 +72,7 @@ tesseract::common::JointId OFKTBaseNode::getJointId() const { return joint_id_; 
 
 void OFKTBaseNode::storeJointValue(double joint_value)
 {
-  if (tesseract::common::almostEqualRelativeAndAbs(joint_value_, joint_value, 1e-10))
+  if (joint_value_ == joint_value)
     return;
 
   joint_value_ = joint_value;

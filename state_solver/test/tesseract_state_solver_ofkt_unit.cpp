@@ -302,6 +302,106 @@ TEST(TesseractStateSolverUnit, OFKTSetFloatingJointStateUnit)  // NOLINT
   test_suite::runSetFloatingJointStateTest<OFKTStateSolver>();
 }
 
+TEST(TesseractStateSolverUnit, OFKTSetStateRejectsInvalidIdsAtomically)  // NOLINT
+{
+  using tesseract::common::JointId;
+  using tesseract::common::JointIdTransformMap;
+
+  Eigen::Isometry3d shift = Eigen::Isometry3d::Identity();
+  shift.translation().y() = 0.5;
+  const SceneState::JointValues scalars{ { "slide_a", 0.5 }, { "slide_b", 0.5 } };
+  const JointIdTransformMap poses{ { "pose_a", shift }, { "pose_b", shift } };
+
+  // Register only the first entry of each unordered map so the bad ID always comes last.
+  OFKTStateSolver solver("world");
+  Joint slide(scalars.begin()->first);
+  slide.type = JointType::PRISMATIC;
+  slide.parent_link_id = "world";
+  slide.child_link_id = "carriage";
+  slide.axis = Eigen::Vector3d::UnitX();
+  slide.limits = std::make_shared<JointLimits>(-1, 1, 1, 1, 1, 1);
+  ASSERT_TRUE(solver.addLink(Link("carriage"), slide));
+  Joint pose(poses.begin()->first);
+  pose.type = JointType::FLOATING;
+  pose.parent_link_id = "carriage";
+  pose.child_link_id = "tip";
+  ASSERT_TRUE(solver.addLink(Link("tip"), pose));
+
+  const SceneState::JointValues valid{ { slide.getId(), 0.5 } };
+  const JointIdTransformMap offset{ { pose.getId(), shift } };
+  const Eigen::VectorXd q = Eigen::VectorXd::Constant(1, 0.5);
+  const auto before = solver.getState();
+  const auto reject = [&](const auto&... args) {
+    EXPECT_THROW(solver.setState(args...), std::runtime_error);
+    const auto state = solver.getState();
+    EXPECT_EQ(state.joints, before.joints);
+    EXPECT_EQ(state.floating_joints.size(), before.floating_joints.size());
+    EXPECT_EQ(state.floating_joints.at(pose.getId()).matrix(), before.floating_joints.at(pose.getId()).matrix());
+    for (const auto& [id, transform] : before.joint_transforms)
+      EXPECT_EQ(state.joint_transforms.at(id).matrix(), transform.matrix());
+    for (const auto& [id, transform] : before.link_transforms)
+      EXPECT_EQ(state.link_transforms.at(id).matrix(), transform.matrix());
+
+    solver.setState(SceneState::JointValues{});  // Expose any dirty nodes left by the rejected call.
+    EXPECT_EQ(solver.getLinkTransform("tip").matrix(), before.link_transforms.at("tip").matrix());
+  };
+
+  reject(valid, poses);
+  reject(q, poses);
+  reject(solver.getActiveJointIds(), q, poses);
+  reject(poses);
+  reject(scalars, offset);
+  reject(std::vector<JointId>{ slide.getId(), "unknown" }, Eigen::Vector2d(0.5, 0.5));
+  reject(SceneState::JointValues{ { pose.getId(), 0.5 } });
+  reject(valid, JointIdTransformMap{ { slide.getId(), shift } });
+  reject(Eigen::VectorXd::Ones(2).eval());
+  reject(solver.getActiveJointIds(), Eigen::VectorXd::Ones(2).eval());
+  reject(std::vector<JointId>{ slide.getId(), slide.getId() }, Eigen::Vector2d(0.5, 0.25));
+  const double invalid = std::numeric_limits<double>::quiet_NaN();
+  reject(SceneState::JointValues{ { slide.getId(), invalid } });
+  reject(Eigen::VectorXd::Constant(1, invalid).eval());
+  reject(solver.getActiveJointIds(), Eigen::VectorXd::Constant(1, invalid).eval());
+  auto invalid_pose = shift;
+  invalid_pose.translation().z() = invalid;
+  reject(valid, JointIdTransformMap{ { pose.getId(), invalid_pose } });
+
+  solver.setState(valid, offset);
+  EXPECT_EQ(solver.getState().joints.at(slide.getId()), 0.5);
+  EXPECT_EQ(solver.getState().floating_joints.at(pose.getId()).matrix(), shift.matrix());
+  EXPECT_EQ(solver.getLinkTransform("tip").translation(), Eigen::Vector3d(0.5, 0.5, 0));
+}
+
+TEST(TesseractStateSolverUnit, OFKTExactScalarChange)  // NOLINT
+{
+  OFKTStateSolver solver("world");
+  Joint slide("slide");
+  slide.type = JointType::PRISMATIC;
+  slide.parent_link_id = "world";
+  slide.child_link_id = "tip";
+  slide.axis = Eigen::Vector3d::UnitX();
+  slide.limits = std::make_shared<JointLimits>(-1, 1, 1, 1, 1, 1);
+  ASSERT_TRUE(solver.addLink(Link("tip"), slide));
+
+  solver.setState(SceneState::JointValues{ { "slide", 0.5 } });
+  for (double q : { 0x1p-34, 0x1p-33 })
+  {
+    const SceneState::JointValues next{ { "slide", q } };
+    const auto check = [q](const SceneState& state) {
+      EXPECT_EQ(state.joints.at("slide"), q);
+      EXPECT_EQ(state.joint_transforms.at("slide").translation().x(), q);
+      EXPECT_EQ(state.link_transforms.at("tip").translation().x(), q);
+    };
+    const double previous = solver.getLinkTransform("tip").translation().x();
+    check(solver.getState(next));
+    tesseract::common::LinkIdTransformMap fk;
+    solver.getLinkTransforms(fk, solver.getActiveJointIds(), Eigen::VectorXd::Constant(1, q));
+    EXPECT_EQ(fk.at("tip").translation().x(), q);
+    EXPECT_EQ(solver.getLinkTransform("tip").translation().x(), previous);
+    solver.setState(next);
+    check(solver.getState());
+  }
+}
+
 // Every OFKT entrypoint that overlays user-supplied floating-joint values must reject an unknown
 // joint id with a std::runtime_error whose message names that id, so callers can identify the bad
 // entry from the exception alone.
