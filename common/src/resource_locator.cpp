@@ -269,10 +269,7 @@ tesseract::common::Resource::Ptr SimpleLocatedResource::locateResource(const std
     else
       return nullptr;
 
-    std::filesystem::path path(url);
-    std::string url_base_path = url_.substr(0, last_separator);
-    std::string new_url =
-        url_base_path + std::string(1, std::filesystem::path::preferred_separator) + path.filename().string();
+    const std::string new_url = url_.substr(0, last_separator + 1) + url;
     TESSERACT_LOG_DEBUG("new_url: {}", new_url);
     return parent_->locateResource(new_url);
   }

@@ -289,7 +289,10 @@ void KinematicGroup::calcInvKin(IKSolutions& solutions,
     const Eigen::Isometry3d& user_wf_to_user_tl = tip_link_pose.pose;  // an unnecessary but helpful alias
     const Eigen::Isometry3d wf_to_tl = wf_to_user_wf * user_wf_to_user_tl * tl_to_user_tl.inverse();
 
-    ik_inputs[ik_solver_tip_link] = wf_to_tl;
+    // Rigidly attached links must agree in the solver's tip frame.
+    const auto [it, inserted] = ik_inputs.emplace(ik_solver_tip_link, wf_to_tl);
+    if (!inserted && !tesseract::common::almostEqualRelativeAndAbs(it->second, wf_to_tl))
+      return;
   }
 
   const long num_sol = static_cast<long>(solutions.size());
