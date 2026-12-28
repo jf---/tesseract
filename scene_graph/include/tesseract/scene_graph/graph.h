@@ -219,10 +219,10 @@ public:
   bool removeLink(const common::LinkId& id, bool recursive = false);
 
   /**
-   * @brief Move link defined by provided joint
-   * This deletes all inbound joints on the parent link defined by the joint
+   * @brief Replace all inbound joints of the child link with the provided joint.
+   * A move may reuse an inbound joint name but must not introduce a cycle.
    * @param joint The joint defining the link move
-   * @return Returns true if successful, otherwise false.
+   * @return True on success. On failure the graph is unchanged.
    */
   bool moveLink(const Joint& joint);
 
@@ -588,6 +588,8 @@ private:
   std::unordered_map<common::LinkId, std::pair<std::shared_ptr<Link>, Vertex>> link_map_;
   std::unordered_map<common::JointId, std::pair<std::shared_ptr<Joint>, Edge>> joint_map_;
   std::shared_ptr<tesseract::common::AllowedCollisionMatrix> acm_;
+
+  bool insertJoint(const std::shared_ptr<Joint>& joint_ptr, bool replace_inbound);
 
   /** @brief The rebuild the link and joint map by extraction information from the graph */
   void rebuildLinkAndJointMaps();

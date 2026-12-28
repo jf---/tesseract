@@ -501,6 +501,67 @@ TEST(TesseractSceneGraphUnit, TesseractSceneGraphMoveLinkUnit)  // NOLINT
   }
 }
 
+TEST(TesseractSceneGraphUnit, MoveLinkRejectsInvalidJointWithoutDetaching)  // NOLINT
+{
+  using namespace tesseract::scene_graph;
+  auto g = createTestSceneGraph();
+  const auto before = g.clone();
+  const auto inbound = g.getInboundJoints("link_5");
+  ASSERT_EQ(inbound.size(), 1U);
+
+  Joint move = inbound.front()->clone("fresh");
+  move.parent_link_id = "link_1";
+  EXPECT_FALSE(g.moveLink(move.clone("joint_1")));
+  EXPECT_EQ(g.getInboundJoints("link_5"), inbound);
+  EXPECT_EQ(g, *before);
+  EXPECT_TRUE(g.isTree());
+
+  Joint invalid = move.clone("joint_4");
+  invalid.limits.reset();
+  EXPECT_FALSE(g.moveLink(invalid));
+  EXPECT_EQ(g.getInboundJoints("link_5"), inbound);
+  EXPECT_EQ(g, *before);
+  EXPECT_TRUE(g.isTree());
+
+  ASSERT_TRUE(g.moveLink(move));
+  EXPECT_EQ(g.getJoint("joint_4"), nullptr);
+  EXPECT_EQ(g.getSourceLink("fresh"), g.getLink("link_1"));
+  EXPECT_TRUE(g.isTree());
+}
+
+TEST(TesseractSceneGraphUnit, MoveLinkRejectsSelfAndDescendant)  // NOLINT
+{
+  using namespace tesseract::scene_graph;
+  auto g = createTestSceneGraph();
+  const auto before = g.clone();
+  Joint move = g.getJoint("joint_1")->clone();
+  for (const auto* parent : { "link_2", "link_4" })
+  {
+    move.parent_link_id = parent;
+    EXPECT_FALSE(g.moveLink(move));
+    EXPECT_EQ(g, *before);
+    EXPECT_TRUE(g.isTree());
+  }
+}
+
+TEST(TesseractSceneGraphUnit, MoveLinkCanReuseAnInboundName)  // NOLINT
+{
+  using namespace tesseract::scene_graph;
+  auto g = createTestSceneGraph();
+  Joint move = g.getJoint("joint_4")->clone();
+  move.parent_link_id = "link_3";
+  ASSERT_TRUE(g.addJoint(move.clone("second")));
+  const auto inbound = g.getInboundJoints("link_5");
+  ASSERT_EQ(inbound.size(), 2U);
+  EXPECT_FALSE(g.moveLink(move.clone("joint_1")));
+  EXPECT_EQ(g.getInboundJoints("link_5"), inbound);
+
+  ASSERT_TRUE(g.moveLink(move));
+  EXPECT_EQ(g.getJoint("second"), nullptr);
+  EXPECT_EQ(g.getSourceLink("joint_4"), g.getLink("link_3"));
+  EXPECT_TRUE(g.isTree());
+}
+
 TEST(TesseractSceneGraphUnit, TesseractSceneGraphRemoveAllowedCollisionUnit)  // NOLINT
 {
   using namespace tesseract::scene_graph;

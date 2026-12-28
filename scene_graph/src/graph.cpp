@@ -402,28 +402,7 @@ bool SceneGraph::removeLink(const common::LinkId& id, bool recursive)
   return true;
 }
 
-bool SceneGraph::moveLink(const Joint& joint)
-{
-  if (link_map_.find(joint.child_link_id) == link_map_.end())
-  {
-    TESSERACT_LOG_WARN("Tried to move link ({}) in scene graph that does not exist.", joint.child_link_id.name());
-    return false;
-  }
-
-  if (link_map_.find(joint.parent_link_id) == link_map_.end())
-  {
-    TESSERACT_LOG_WARN("Tried to move link ({}) in scene graph that parent link ({}) which does not exist.",
-                       joint.child_link_id.name(),
-                       joint.parent_link_id.name());
-    return false;
-  }
-
-  std::vector<tesseract::scene_graph::Joint::ConstPtr> joints = getInboundJoints(joint.child_link_id);
-  for (const auto& joint : joints)
-    removeJoint(joint->getId());
-
-  return addJoint(joint);
-}
+bool SceneGraph::moveLink(const Joint& joint) { return insertJoint(std::make_shared<Joint>(joint.clone()), true); }
 
 void SceneGraph::setLinkVisibility(const common::LinkId& id, bool visibility)
 {
@@ -448,7 +427,9 @@ bool SceneGraph::addJoint(const Joint& joint)
   return addJointHelper(joint_ptr);
 }
 
-bool SceneGraph::addJointHelper(const std::shared_ptr<Joint>& joint_ptr)
+bool SceneGraph::addJointHelper(const std::shared_ptr<Joint>& joint_ptr) { return insertJoint(joint_ptr, false); }
+
+bool SceneGraph::insertJoint(const std::shared_ptr<Joint>& joint_ptr, bool replace_inbound)
 {
   auto parent = link_map_.find(joint_ptr->parent_link_id);
   auto child = link_map_.find(joint_ptr->child_link_id);
@@ -466,7 +447,7 @@ bool SceneGraph::addJointHelper(const std::shared_ptr<Joint>& joint_ptr)
     return false;
   }
 
-  if (found != joint_map_.end())
+  if (found != joint_map_.end() && (!replace_inbound || found->second.first->child_link_id != joint_ptr->child_link_id))
   {
     TESSERACT_LOG_WARN("Joint with name ({}) already exists in scene graph.", joint_ptr->getName());
     return false;
@@ -495,12 +476,30 @@ bool SceneGraph::addJointHelper(const std::shared_ptr<Joint>& joint_ptr)
     }
   }
 
+  std::vector<Joint::ConstPtr> inbound;
+  if (replace_inbound)
+  {
+    // The traversal includes the child itself. A path to the proposed parent would close a cycle.
+    const auto subtree = getLinkChildrenHelper(child->second.second);
+    if (std::find(subtree.begin(), subtree.end(), joint_ptr->parent_link_id) != subtree.end())
+    {
+      TESSERACT_LOG_WARN("Moving link ({}) would create a cycle.", joint_ptr->child_link_id.name());
+      return false;
+    }
+    inbound = getInboundJoints(joint_ptr->child_link_id);
+  }
+
   double d = joint_ptr->parent_to_joint_origin_transform.translation().norm();
 
   EdgeProperty info(joint_ptr, d);
   std::pair<Edge, bool> e =
       boost::add_edge(parent->second.second, child->second.second, info, static_cast<Graph&>(*this));
-  assert(e.second == true);
+  if (!e.second)
+    return false;
+
+  // The old descriptors remain valid until removal, even when reusing an inbound joint's name.
+  for (const auto& old : inbound)
+    removeJoint(old->getId());
   joint_map_[joint_ptr->getId()] = std::make_pair(joint_ptr, e.first);
 
   return true;
