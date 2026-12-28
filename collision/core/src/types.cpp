@@ -161,13 +161,10 @@ void ContactResultMap::addInterpolatedCollisionResults(
       {
         if (isLinkActive(active_link_ids, r.link_ids[j]))
         {
-          // A point in time is not a sweep, so any cc_time the checker wrote describes nothing and is
-          // discarded. A continuous checker given one state twice reports the midpoint of a zero length
-          // cast, which would otherwise push the sum past 1.
-          r.cc_time[j] = (point_in_time || r.cc_time[j] < 0) ?
-                             (static_cast<double>(sub_segment_index) * segment_dt) :
-                             (static_cast<double>(sub_segment_index) * segment_dt) + (r.cc_time[j] * segment_dt);
-          assert(r.cc_time[j] >= 0.0 && r.cc_time[j] <= 1.0);
+          // An active plane has no sweep time. Point checks still time every active link.
+          if (!point_in_time && r.cc_time[j] < 0)
+            continue;
+
           if (sub_segment_index == 0 &&
               (r.cc_type[j] == tesseract::collision::ContinuousCollisionType::CCType_Time0 || point_in_time))
             r.cc_type[j] = tesseract::collision::ContinuousCollisionType::CCType_Time0;
@@ -176,6 +173,12 @@ void ContactResultMap::addInterpolatedCollisionResults(
             r.cc_type[j] = tesseract::collision::ContinuousCollisionType::CCType_Time1;
           else
             r.cc_type[j] = tesseract::collision::ContinuousCollisionType::CCType_Between;
+
+          const double local_time = point_in_time ? 0.0 : r.cc_time[j];
+          r.cc_time[j] = r.cc_type[j] == ContinuousCollisionType::CCType_Time1 ?
+                             1.0 :
+                             (static_cast<double>(sub_segment_index) + local_time) * segment_dt;
+          assert(r.cc_time[j] >= 0.0 && r.cc_time[j] <= 1.0);
 
           // A point in time has a single transform, so the cast transform is that transform
           if (point_in_time)

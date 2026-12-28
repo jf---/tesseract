@@ -3,10 +3,12 @@ TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 #include <gtest/gtest.h>
 #include <Eigen/Geometry>
 #include <octomap/OcTree.h>
+#include <fcl/geometry/shape/box.h>
 TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
 #include <tesseract/collision/bullet/bullet_discrete_bvh_manager.h>
 #include <tesseract/collision/fcl/fcl_discrete_managers.h>
+#include <tesseract/collision/fcl/fcl_collision_object_wrapper.h>
 #include <tesseract/collision/fcl/fcl_utils.h>
 #include <tesseract/geometry/geometries.h>
 #include <tesseract/common/types.h>
@@ -14,6 +16,21 @@ TESSERACT_COMMON_IGNORE_WARNINGS_POP
 #include <map>
 
 using namespace tesseract::collision;
+
+TEST(TesseractCollisionUnit, FCLBoundsContainSlightlyRotatedBox)  // NOLINT
+{
+  const auto box = std::make_shared<fcl::Box<double>>(2, 1, 1);
+  fcl_internal::FCLCollisionObjectWrapper object(box);
+  // Straddle Eigen's approximate identity threshold with representable Z rotations.
+  for (const double angle : { 0.0, 0x1p-40, 0x1p-39 })
+  {
+    const Eigen::Isometry3d pose(Eigen::AngleAxisd(angle, Eigen::Vector3d::UnitZ()));
+    object.setTransform(pose);
+    object.setContactDistanceThreshold(0);
+    const auto corner = pose * Eigen::Vector3d(1, 0.5, 0.5);
+    EXPECT_GE(object.getAABB().max_.y(), corner.y());
+  }
+}
 
 namespace
 {

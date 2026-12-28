@@ -144,6 +144,28 @@ TEST(TesseractCollisionBulkEnabledUnit, BulletCastEquivalence)  // NOLINT
   runBulkEnabledEquivalenceTest<BulletCastBVHManager>();
 }
 
+TEST(TesseractCollisionBulkEnabledUnit, BulletCastRestoresOverlapAfterDisabledMotion)  // NOLINT
+{
+  BulletCastBVHManager checker;
+  addBox(checker, "probe", at(0));
+  addBox(checker, "target", at(0.5));
+  checker.setActiveCollisionObjects({ "probe" });
+  const auto overlaps = [&] {
+    ContactResultMap hits;
+    checker.contactTest(hits, ContactRequest(ContactTestType::ALL));
+    return !hits.empty();
+  };
+
+  ASSERT_TRUE(overlaps());
+  ASSERT_TRUE(checker.disableCollisionObject("probe"));
+  checker.setCollisionObjectsTransform("probe", at(4));
+  EXPECT_FALSE(overlaps());
+  checker.setCollisionObjectsTransform("probe", at(0));
+  EXPECT_FALSE(overlaps());
+  ASSERT_TRUE(checker.enableCollisionObject("probe"));
+  EXPECT_TRUE(overlaps());
+}
+
 TEST(TesseractCollisionBulkEnabledUnit, FCLEquivalence)  // NOLINT
 {
   runBulkEnabledEquivalenceTest<FCLDiscreteBVHManager>();

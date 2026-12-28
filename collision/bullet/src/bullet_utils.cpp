@@ -548,7 +548,7 @@ CollisionObjectWrapper::CollisionObjectWrapper(tesseract::common::LinkId id,
     return shape;
   };
 
-  if (m_shapes.size() == 1 && m_shape_poses[0].matrix().isIdentity())
+  if (m_shapes.size() == 1 && m_shape_poses[0].matrix() == Eigen::Matrix4d::Identity())
   {
     std::shared_ptr<BulletCollisionShape> shape = requireShapePrimitive(m_shapes[0]);
     manage(shape);
@@ -1366,12 +1366,13 @@ TesseractOverlapFilterCallback::TesseractOverlapFilterCallback(bool verbose) : v
 
 bool TesseractOverlapFilterCallback::needBroadphaseCollision(btBroadphaseProxy* proxy0, btBroadphaseProxy* proxy1) const
 {
-  // Note: We do not pass the allowed collision matrix because if it changes we do not know and this function only
-  // gets called under certain cases and it could cause overlapping pairs to not be processed.
-  return needsCollisionCheck(*(static_cast<CollisionObjectWrapper*>(proxy0->m_clientObject)),
-                             *(static_cast<CollisionObjectWrapper*>(proxy1->m_clientObject)),
-                             nullptr,
-                             verbose_);
+  // Disabled objects can enter an overlap. Re-enabling only cleans cached pairs,
+  // so retain candidates here and check m_enabled in the per-query callback.
+  const auto& a = *static_cast<const CollisionObjectWrapper*>(proxy0->m_clientObject);
+  const auto& b = *static_cast<const CollisionObjectWrapper*>(proxy1->m_clientObject);
+  return (a.m_collisionFilterGroup & b.m_collisionFilterMask) != 0 &&
+         (b.m_collisionFilterGroup & a.m_collisionFilterMask) != 0 &&
+         !isContactAllowed(a.getLinkId(), b.getLinkId(), nullptr, verbose_);
 }
 
 COW::Ptr createCollisionObject(const tesseract::common::LinkId& id,

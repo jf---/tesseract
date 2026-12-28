@@ -37,7 +37,7 @@ double FCLCollisionObjectWrapper::getContactDistanceThreshold() const { return c
 
 void FCLCollisionObjectWrapper::updateAABB()
 {
-  if (t.linear().isIdentity())
+  if (t.linear() == Eigen::Matrix3d::Identity())
   {
     aabb = translate(cgeom->aabb_local, t.translation());
     fcl::Vector3<double> delta = fcl::Vector3<double>::Constant(contact_distance_ / 2.0);

@@ -455,6 +455,38 @@ TEST(TesseractPlaneContactUnit, BulletCastSimpleSweptPlane)  // NOLINT
   runCastSweptPlaneTest(checker);
 }
 
+TEST(TesseractPlaneContactUnit, InterpolateOnlySweptWitnesses)  // NOLINT
+{
+  BulletCastSimpleManager checker;
+  addLink(checker, "plane_link", makePlane());
+  addLink(checker, "probe_link", std::make_shared<tesseract::geometry::Sphere>(PROBE_RADIUS));
+  checker.setCollisionObjectsTransform("plane_link", translation(0, 0, PLANE_LINK_Z));
+  const auto clear = translation(0, 0, PLANE_Z + PROBE_RADIUS + APART_GAP);
+  const auto hit = translation(0, 0, PLANE_Z + PROBE_RADIUS + OVERLAP_GAP);
+  checker.setCollisionObjectsTransform("probe_link", clear, hit);
+  ContactResultMap raw;
+  checker.contactTest(raw, ContactRequest(ContactTestType::ALL));
+  ASSERT_EQ(raw.count(), 1);
+  const ContactResultMap::KeyType key("plane_link", "probe_link");
+  const auto& witness = raw.at(key).front();
+  const std::size_t plane = witness.link_ids[0] == "plane_link" ? 0 : 1;
+  ASSERT_EQ(witness.cc_type[plane], ContinuousCollisionType::CCType_None);
+  ASSERT_EQ(witness.cc_type[1 - plane], ContinuousCollisionType::CCType_Time1);
+
+  // 93 casts round above one with two products. Even one product rounds below one for 49.
+  for (const long count : { 2L, 49L, 93L })
+  {
+    auto input = raw;
+    ContactResultMap result;
+    result.addInterpolatedCollisionResults(input, count - 1, count - 1, {}, 1.0 / static_cast<double>(count), false);
+    const auto& contact = result.at(key).front();
+    EXPECT_EQ(contact.cc_type[plane], ContinuousCollisionType::CCType_None);
+    EXPECT_EQ(contact.cc_time[plane], -1.0);
+    EXPECT_EQ(contact.cc_type[1 - plane], ContinuousCollisionType::CCType_Time1);
+    EXPECT_EQ(contact.cc_time[1 - plane], 1.0);
+  }
+}
+
 TEST(TesseractPlaneContactUnit, StationaryPlaneAndRefusedBatch)  // NOLINT
 {
   using namespace tesseract::common;
