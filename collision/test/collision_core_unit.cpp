@@ -784,6 +784,38 @@ TEST(TesseractCoreUnit, scaleVerticesUnit)  // NOLINT
   EXPECT_TRUE(test_vertices[7].isApprox(Eigen::Vector3d(10, 10, 0)));
 }
 
+TEST(TesseractCoreUnit, RetimedEndpointKeepsItsOwnLeverArm)  // NOLINT
+{
+  using namespace tesseract::collision;
+  using Type = ContinuousCollisionType;
+  const ContactResultMap::KeyType key("a", "b");
+  for (const bool at_end : { false, true })
+  {
+    ContactResult contact;
+    contact.link_ids = { "a", "b" };
+    contact.cc_type[0] = at_end ? Type::CCType_Time1 : Type::CCType_Time0;
+    contact.cc_time[0] = at_end ? 1 : 0;
+    contact.cc_transform[0].translation() = Eigen::Vector3d(0, 0.25, 0);
+    contact.cc_transform[0].linear() << 0, -1, 0, 1, 0, 0, 0, 0, 1;
+    const Eigen::Vector3d local(0.125, -0.5, 0);
+    contact.nearest_points[0] = at_end ? contact.cc_transform[0] * local : local;
+    // Endpoint witnesses are reported relative to the start pose.
+    contact.nearest_points_local[0] = contact.nearest_points[0];
+    ContactResultMap input, output;
+    input.addContactResult(key, contact);
+    output.addInterpolatedCollisionResults(input, at_end ? 0 : 1, 1, { key.first() }, 0.5, false);
+    const auto& result = output.getContainer().at(key).front();
+    EXPECT_EQ(result.cc_type[0], Type::CCType_Between);
+    EXPECT_EQ(result.cc_time[0], 0.5);
+    ASSERT_TRUE(result.cc_supports[0]);
+    const auto& pair = *result.cc_supports[0];
+    EXPECT_EQ(at_end ? pair.end_local : pair.start_local, local);
+    EXPECT_EQ(pair.start_time, at_end ? 0.0 : 0.5);
+    EXPECT_EQ(pair.end_time, at_end ? 0.5 : 1.0);
+    EXPECT_FALSE(result.cc_supports[1]);
+  }
+}
+
 TEST(TesseractCoreUnit, UntimedPairUsesTheSubsegmentStart)  // NOLINT
 {
   using namespace tesseract::collision;
@@ -837,6 +869,62 @@ TEST(TesseractCoreUnit, CastSupportsMixedArchives)  // NOLINT
   in(loaded, terminator);
   EXPECT_EQ(loaded, contacts);
   EXPECT_EQ(terminator, tail);
+}
+
+TEST(TesseractCoreUnit, CastSupportsTextFieldOrderAndValidation)  // NOLINT
+{
+  using namespace tesseract::collision;
+  using tesseract::common::Serialization;
+  ContactResult legacy;
+  legacy.link_ids = { "first", "second" };
+  ContactResult cast = legacy;
+  cast.cc_type[1] = ContinuousCollisionType::CCType_Between;
+  cast.cc_time[1] = 0.25;
+  cast.cc_supports[1] = CastSupportPoints{ { 2, 3, 0 }, { 2, -3, 0 } };
+
+  for (bool xml : { false, true })
+  {
+    SCOPED_TRACE(xml);
+    const auto save = [xml](const ContactResult& c) {
+      return xml ? Serialization::toArchiveStringXML(c) : Serialization::toArchiveStringJSON(c);
+    };
+    const auto load = [xml](const std::string& s) {
+      return xml ? Serialization::fromArchiveStringXML<ContactResult>(s) :
+                   Serialization::fromArchiveStringJSON<ContactResult>(s);
+    };
+    const auto text = save(cast);
+    const auto version = text.find(xml ? "<cast_version>" : "\"cast_version\"");
+    const auto links = text.find(xml ? "<cast_link_names>" : "\"cast_link_names\"");
+    const auto shape = text.find(xml ? "<shape_id>" : "\"shape_id\"");
+    const auto last = xml ? "<single_contact_point>" : "\"single_contact_point\"";
+    const auto tail = text.find(last);
+    ASSERT_LT(version, links);
+    ASSERT_LT(links, shape);
+    ASSERT_LT(shape, tail);
+    ASSERT_NE(tail, std::string::npos);
+    const auto tag = text.substr(version, links - version);
+    const auto payload = text.substr(links, shape - links);
+    const auto prefix = text.substr(0, version);
+    EXPECT_EQ(load(text), cast);
+    EXPECT_EQ(load(prefix + payload + tag + text.substr(shape)), cast);
+    EXPECT_EQ(load(prefix + text.substr(shape, tail - shape) + payload + tag + text.substr(tail)), cast);
+
+    const auto digit = text.find('1', version);
+    ASSERT_LT(digit, links);
+    EXPECT_THROW(load(std::string(text).replace(digit, 1, "2")), cereal::Exception);
+    EXPECT_THROW(load(std::string(text).replace(digit, 1, "257")), cereal::Exception);
+    EXPECT_THROW(load(std::string(text).replace(digit, 1, "1.5")), cereal::Exception);
+    EXPECT_THROW(load(prefix + text.substr(links)), cereal::Exception);
+    EXPECT_THROW(load(prefix + tag + tag + text.substr(links)), cereal::Exception);
+
+    auto ordinary = save(legacy);
+    EXPECT_EQ(ordinary.find("cast_version"), std::string::npos);
+    EXPECT_EQ(load(ordinary), legacy);
+    const auto end = ordinary.find(last);
+    ASSERT_NE(end, std::string::npos);
+    ordinary.insert(end, tag);
+    EXPECT_THROW(load(ordinary), cereal::Exception);
+  }
 }
 
 TEST(TesseractCoreUnit, ReadLegacyBinaryContactIntoReusedStorage)  // NOLINT

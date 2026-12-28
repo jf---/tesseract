@@ -174,6 +174,7 @@ void ContactResultMap::addInterpolatedCollisionResults(
           if (!point_in_time && !untimed_pair && r.cc_time[j] < 0)
             continue;
 
+          const auto original_type = r.cc_type[j];
           if (sub_segment_index == 0 &&
               (r.cc_type[j] == tesseract::collision::ContinuousCollisionType::CCType_Time0 || point_in_time))
             r.cc_type[j] = tesseract::collision::ContinuousCollisionType::CCType_Time0;
@@ -183,6 +184,17 @@ void ContactResultMap::addInterpolatedCollisionResults(
           else
             r.cc_type[j] = tesseract::collision::ContinuousCollisionType::CCType_Between;
 
+          // When an endpoint becomes an interior contact its world witness
+          // belongs to that pose, even for managers reporting the local point
+          // relative to the start pose. Only this end has nonzero weight.
+          using Type = ContinuousCollisionType;
+          if (!point_in_time && !r.cc_supports[j] && r.cc_type[j] == Type::CCType_Between &&
+              (original_type == Type::CCType_Time0 || original_type == Type::CCType_Time1))
+          {
+            const auto& pose = original_type == Type::CCType_Time0 ? r.transform[j] : r.cc_transform[j];
+            const Eigen::Vector3d local = pose.linear().transpose() * (r.nearest_points[j] - pose.translation());
+            r.cc_supports[j] = CastSupportPoints{ local, local };
+          }
           if (point_in_time)
             r.cc_supports[j].reset();
           else if (auto& supports = r.cc_supports[j])

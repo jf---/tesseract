@@ -30,8 +30,10 @@ TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <set>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <cereal/types/atomic.hpp>
 #include <cereal/types/array.hpp>
 #include <cereal/types/unordered_map.hpp>
@@ -45,6 +47,11 @@ TESSERACT_COMMON_IGNORE_WARNINGS_POP
 #include <tesseract/collision/contact_result_validator.h>
 #include <tesseract/common/eigen_types.h>
 #include <tesseract/common/types.h>
+
+namespace cereal
+{
+class XMLInputArchive;
+}
 
 namespace tesseract::collision
 {
@@ -66,6 +73,57 @@ void serialize(Archive& ar, CastSupportPoints& pair)
 
 namespace detail
 {
+// Inspect the whole record before choosing a link layout. Read scalars now,
+// but visit nested values by name in writer order: cereal stores the Eigen
+// class version only on the first vector of its type in the archive.
+template <class Archive>
+bool loadTextContactFields(Archive& ar, ContactResult& contact)
+{
+  std::set<std::string_view> fields;
+  while (const char* key = ar.getNodeName())
+  {
+    const std::string_view field(key);
+    if (!fields.insert(field).second)
+      throw cereal::Exception("Duplicate contact field");
+    if (field == "distance")
+      ar(contact.distance);
+    else if (field == "single_contact_point")
+      ar(contact.single_contact_point);
+    else if (field == "cast_version")
+    {
+      // XML integer extraction accepts a numeric prefix. Check the entire token.
+      if constexpr (std::is_same_v<Archive, cereal::XMLInputArchive>)
+      {
+        std::string version;
+        ar(version);
+        if (version != "1")
+          throw cereal::Exception("Unknown cast support version");
+      }
+      else
+      {
+        std::uint64_t version{};
+        ar(version);
+        if (version != 1)
+          throw cereal::Exception("Unknown cast support version");
+      }
+    }
+    else
+    {
+      ar.startNode();
+      ar.finishNode();
+    }
+  }
+
+  const auto versions = fields.count("cast_version");
+  if (fields.count("distance") == 0 || fields.count("single_contact_point") == 0 ||
+      fields.count("link_names") + versions != 1 || fields.count("cast_link_names") != versions ||
+      fields.count("cc_supports") != versions)
+    throw cereal::Exception("Malformed contact fields");
+
+  ar(cereal::make_nvp("type_id", contact.type_id));
+  return versions != 0;
+}
+
 // The original contact is unversioned. A class version would consume bytes of
 // the distance. Keep ordinary records unchanged, including inside mixed maps.
 // In binary the link array starts with a string length. Its maximum unsigned
@@ -90,8 +148,7 @@ void contactLinks(Archive& ar, ContactResult& contact)
     contact.cc_supports = {};
     if constexpr (cereal::traits::is_text_archive<Archive>::value)
     {
-      const auto* key = ar.getNodeName();
-      if (key == nullptr || std::string_view(key) != "cast_version")
+      if (!loadTextContactFields(ar, contact))
       {
         ar(cereal::make_nvp("link_names", contact.link_ids));
         return;
@@ -111,19 +168,28 @@ void contactLinks(Archive& ar, ContactResult& contact)
       }
     }
   }
-  std::uint8_t version{ 1 };
-  ar(cereal::make_nvp("cast_version", version));
-  if (version != 1)
-    throw cereal::Exception("Unknown cast support version");
+  if constexpr (Archive::is_saving::value || !cereal::traits::is_text_archive<Archive>::value)
+  {
+    std::uint8_t version{ 1 };
+    ar(cereal::make_nvp("cast_version", version));
+    if (version != 1)
+      throw cereal::Exception("Unknown cast support version");
+  }
   ar(cereal::make_nvp(names, contact.link_ids), cereal::make_nvp("cc_supports", contact.cc_supports));
+  if (!contact.cc_supports[0] && !contact.cc_supports[1])
+    throw cereal::Exception("Missing continuous contact supports");
 }
 }  // namespace detail
 
 template <class Archive>
 void serialize(Archive& ar, tesseract::collision::ContactResult& g)
 {
-  ar(cereal::make_nvp("distance", g.distance));
-  ar(cereal::make_nvp("type_id", g.type_id));
+  constexpr bool text_input = Archive::is_loading::value && cereal::traits::is_text_archive<Archive>::value;
+  if constexpr (!text_input)
+  {
+    ar(cereal::make_nvp("distance", g.distance));
+    ar(cereal::make_nvp("type_id", g.type_id));
+  }
   detail::contactLinks(ar, g);
   ar(cereal::make_nvp("shape_id", g.shape_id));
   ar(cereal::make_nvp("subshape_id", g.subshape_id));
@@ -134,7 +200,8 @@ void serialize(Archive& ar, tesseract::collision::ContactResult& g)
   ar(cereal::make_nvp("cc_time", g.cc_time));
   ar(cereal::make_nvp("cc_type", g.cc_type));
   ar(cereal::make_nvp("cc_transform", g.cc_transform));
-  ar(cereal::make_nvp("single_contact_point", g.single_contact_point));
+  if constexpr (!text_input)
+    ar(cereal::make_nvp("single_contact_point", g.single_contact_point));
 }
 
 /***(**********************************************/
