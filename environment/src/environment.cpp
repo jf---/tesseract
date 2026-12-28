@@ -1897,6 +1897,19 @@ bool Environment::Implementation::applyAddSceneGraphCommand(std::shared_ptr<cons
   if (scene_graph->isEmpty() && cmd->getJoint())
     return false;
 
+  // OFKT builds outward from a single root. Every inserted link must acquire
+  // a state, including the valid case of a one-link tool with no edges.
+  const auto& incoming = *cmd->getSceneGraph();
+  const auto& root = incoming.getRoot();
+  if (!incoming.getLink(root) || !incoming.getInboundJoints(root).empty() ||
+      (incoming.getLinks().size() > 1 && !incoming.isTree()))
+    return false;
+  if (cmd->getJoint() && cmd->getJoint()->child_link_id != common::LinkId(cmd->getPrefix() + root.name()))
+    return false;
+  for (const auto& joint : incoming.getJoints())
+    if (!isValidCommandJoint(joint))
+      return false;
+
   std::vector<tesseract::scene_graph::Link::ConstPtr> pre_links = scene_graph->getLinks();
   if (scene_graph->isEmpty())
   {
@@ -1926,10 +1939,13 @@ bool Environment::Implementation::applyAddSceneGraphCommand(std::shared_ptr<cons
   }
   else
   {
-    if (!scene_graph->insertSceneGraph(*cmd->getSceneGraph(), *cmd->getJoint(), cmd->getPrefix()))
+    const auto& joint = cmd->getJoint();
+    if (!isValidCommandJoint(joint) || !scene_graph->insertSceneGraph(*cmd->getSceneGraph(), *joint, cmd->getPrefix()))
       return false;
 
-    if (!state_solver->insertSceneGraph(*cmd->getSceneGraph(), *cmd->getJoint(), cmd->getPrefix()))
+    // SceneGraph resolves omitted continuous limits on its own copy.
+    const auto stored = scene_graph->getJoint(joint->getId());
+    if (!state_solver->insertSceneGraph(*cmd->getSceneGraph(), *stored, cmd->getPrefix()))
       throw std::runtime_error("Environment, failed to insert scene graph into state solver.");
   }
 

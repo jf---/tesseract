@@ -266,33 +266,48 @@ bool SceneGraph::addLink(const Link& link, bool replace_allowed)
   return addLinkHelper(link_ptr, replace_allowed);
 }
 
-bool SceneGraph::addLink(const Link& link, const Joint& joint)
+namespace
 {
-  if (joint.child_link_id != link.getId() || getLink(joint.parent_link_id) == nullptr)
+bool hasRequiredLimits(const Joint& joint)
+{
+  if (joint.limits != nullptr || joint.type == JointType::FIXED || joint.type == JointType::FLOATING ||
+      joint.type == JointType::CONTINUOUS)
+    return true;
+
+  TESSERACT_LOG_WARN("Joint with name ({}) requires limits because it is not of type fixed, floating or continuous.",
+                     joint.getName());
+  return false;
+}
+
+bool canAttach(const SceneGraph& graph, const Joint& joint)
+{
+  if (!joint.getId().isValid() || !joint.parent_link_id.isValid() || !joint.child_link_id.isValid() ||
+      graph.getLink(joint.parent_link_id) == nullptr)
     return false;
 
-  if (getLink(link.getId()) != nullptr)
+  if (graph.getLink(joint.child_link_id) != nullptr)
   {
-    TESSERACT_LOG_WARN("Tried to add link ({}) with same name as an existing link.", link.getName());
+    TESSERACT_LOG_WARN("Tried to add link ({}) with same name as an existing link.", joint.child_link_id.name());
     return false;
   }
 
-  if (getJoint(joint.getId()) != nullptr)
+  if (graph.getJoint(joint.getId()) != nullptr)
   {
     TESSERACT_LOG_WARN("Tried to add joint ({}) with same name as an existing joint.", joint.getName());
     return false;
   }
 
-  if (!addLinkHelper(std::make_shared<Link>(link.clone())))
-    return false;  // LCOV_EXCL_LINE
+  return hasRequiredLimits(joint);
+}
+}  // namespace
 
-  if (!addJointHelper(std::make_shared<Joint>(joint.clone())))
-  {
-    removeLink(link.getId());
+bool SceneGraph::addLink(const Link& link, const Joint& joint)
+{
+  if (joint.child_link_id != link.getId() || !canAttach(*this, joint))
     return false;
-  }
 
-  return true;
+  const auto joint_ptr = std::make_shared<Joint>(joint.clone());
+  return addLinkHelper(std::make_shared<Link>(link.clone())) && addJointHelper(joint_ptr);
 }
 
 bool SceneGraph::addLinkHelper(const std::shared_ptr<Link>& link_ptr, bool replace_allowed)
@@ -459,13 +474,8 @@ bool SceneGraph::insertJoint(const std::shared_ptr<Joint>& joint_ptr, bool repla
     return false;
   }
 
-  if ((joint_ptr->type != JointType::FIXED) && (joint_ptr->type != JointType::FLOATING) &&
-      (joint_ptr->type != JointType::CONTINUOUS) && joint_ptr->limits == nullptr)
-  {
-    TESSERACT_LOG_WARN("Joint with name ({}) requires limits because it is not of type fixed, floating or continuous.",
-                       joint_ptr->getName());
+  if (!hasRequiredLimits(*joint_ptr))
     return false;
-  }
 
   // Need to set limits for continuous joints. TODO: This may not be required
   // by the optimization library but may be nice to have
@@ -1164,9 +1174,13 @@ bool SceneGraph::insertSceneGraph(const tesseract::scene_graph::SceneGraph& scen
     }
   }
 
-  // Verify that joint names are unique
+  // Validate incoming joints before inserting any links.
   for (const auto& joint : scene_graph.getJoints())
   {
+    if (!hasRequiredLimits(*joint) || scene_graph.getLink(joint->parent_link_id) == nullptr ||
+        scene_graph.getLink(joint->child_link_id) == nullptr)
+      return false;
+
     if (joint_map_.find(JointId(prefix + joint->getName())) != joint_map_.end())
     {
       TESSERACT_LOG_ERROR("Failed to add inserted graph, joint names are not unique: {}", prefix + joint->getName());
@@ -1215,28 +1229,28 @@ bool SceneGraph::insertSceneGraph(const tesseract::scene_graph::SceneGraph& scen
                                   const Joint& joint,
                                   const std::string& prefix)
 {
-  std::string child_link_name = joint.child_link_id.name();
+  if (!canAttach(*this, joint))
+    return false;
 
-  // Assumes the joint already contains the prefix in the parent and child link names
-  if (!prefix.empty())
-    child_link_name.erase(0, prefix.length());
-
-  if (getLink(joint.parent_link_id) == nullptr || scene_graph.getLink(LinkId(child_link_name)) == nullptr)
+  const auto& child = joint.child_link_id.name();
+  if (child.size() <= prefix.size() || child.compare(0, prefix.size(), prefix) != 0 ||
+      scene_graph.getLink(LinkId(child.substr(prefix.size()))) == nullptr)
   {
-    TESSERACT_LOG_ERROR("Failed to add inserted graph, provided joint link names do not exist in inserted graph!");
+    TESSERACT_LOG_ERROR("Invalid attachment child ({}) for inserted graph with prefix ({}).", child, prefix);
     return false;
   }
 
-  if (getJoint(joint.getId()) != nullptr)
+  // The attachment must also be distinct from every incoming joint after prefixing.
+  const auto& name = joint.getName();
+  if (name.compare(0, prefix.size(), prefix) == 0 &&
+      scene_graph.getJoint(JointId(name.substr(prefix.size()))) != nullptr)
   {
     TESSERACT_LOG_ERROR("Failed to add inserted graph, provided joint name {} already exists!", joint.getName());
     return false;
   }
 
-  if (!insertSceneGraph(scene_graph, prefix))
-    return false;
-
-  return addJointHelper(std::make_shared<Joint>(joint.clone()));
+  const auto joint_ptr = std::make_shared<Joint>(joint.clone());
+  return insertSceneGraph(scene_graph, prefix) && addJointHelper(joint_ptr);
 }
 
 void SceneGraph::rebuildLinkAndJointMaps()

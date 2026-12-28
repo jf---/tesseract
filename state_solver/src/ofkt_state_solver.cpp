@@ -240,6 +240,8 @@ void OFKTStateSolver::clear()
   root_ = nullptr;
 }
 
+// A state records measurements, including unavailable sensor values. Validate
+// the joint mapping atomically. Motion consumers enforce finite inputs.
 static void validateScalarJointId(const SceneState& state, const JointId& id)
 {
   if (state.joints.count(id) == 0)
@@ -254,8 +256,6 @@ static void validateFloatingJointIds(const SceneState& state, const tesseract::c
     if (state.floating_joints.count(id) == 0)
       throw std::runtime_error("OFKTStateSolver::setState: floating-joint id '" + id.name() +
                                "' is not registered with this scene");
-    if (!pose.matrix().allFinite())
-      throw std::runtime_error("OFKTStateSolver::setState: nonfinite pose for '" + id.name() + "'");
   }
 }
 
@@ -263,8 +263,8 @@ void OFKTStateSolver::setState(const Eigen::Ref<const Eigen::VectorXd>& joint_va
                                const tesseract::common::JointIdTransformMap& floating_joint_values)
 {
   std::unique_lock<std::shared_mutex> lock(mutex_);
-  if (active_joint_ids_.size() != static_cast<std::size_t>(joint_values.size()) || !joint_values.allFinite())
-    throw std::runtime_error("OFKTStateSolver::setState: expected one finite value per active joint");
+  if (active_joint_ids_.size() != static_cast<std::size_t>(joint_values.size()))
+    throw std::runtime_error("OFKTStateSolver::setState: expected one value per active joint");
   validateFloatingJointIds(current_state_, floating_joint_values);
 
   for (std::size_t i = 0; i < active_joint_ids_.size(); ++i)
@@ -280,12 +280,8 @@ void OFKTStateSolver::setState(const SceneState::JointValues& joint_values,
                                const tesseract::common::JointIdTransformMap& floating_joint_values)
 {
   std::unique_lock<std::shared_mutex> lock(mutex_);
-  for (const auto& [id, value] : joint_values)
-  {
-    validateScalarJointId(current_state_, id);
-    if (!std::isfinite(value))
-      throw std::runtime_error("OFKTStateSolver::setState: nonfinite value for '" + id.name() + "'");
-  }
+  for (const auto& entry : joint_values)
+    validateScalarJointId(current_state_, entry.first);
   validateFloatingJointIds(current_state_, floating_joint_values);
 
   for (const auto& [joint_id, value] : joint_values)
@@ -302,8 +298,8 @@ void OFKTStateSolver::setState(const std::vector<tesseract::common::JointId>& jo
                                const tesseract::common::JointIdTransformMap& floating_joint_values)
 {
   std::unique_lock<std::shared_mutex> lock(mutex_);
-  if (joint_ids.size() != static_cast<std::size_t>(joint_values.size()) || !joint_values.allFinite())
-    throw std::runtime_error("OFKTStateSolver::setState: expected one finite value per named joint");
+  if (joint_ids.size() != static_cast<std::size_t>(joint_values.size()))
+    throw std::runtime_error("OFKTStateSolver::setState: expected one value per named joint");
   std::unordered_set<JointId> seen;
   for (const auto& id : joint_ids)
   {
@@ -1065,7 +1061,7 @@ bool OFKTStateSolver::updateRequired(Eigen::Isometry3d& updated_parent_world_tf,
                                "' has no entry in floating_joints map");
     const auto& tf = it->second;
     updated_parent_world_tf = parent_world_tf * tf;
-    return (!tf.isApprox(node->getLocalTransformation(), 1e-8));
+    return tf.matrix() != node->getLocalTransformation().matrix();
   }
 
   double jv = joints.at(node->getJointId());

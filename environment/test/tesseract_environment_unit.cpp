@@ -1671,6 +1671,46 @@ TEST(TesseractEnvironmentUnit, EnvChangeCollisionMarginsCommandUnit)  // NOLINT
   }
 }
 
+TEST(TesseractEnvironmentUnit, EnvIncomingTreeMustStartAtItsRoot)  // NOLINT
+{
+  Environment env;
+  ASSERT_TRUE(env.init(*getSubSceneGraph()));
+  const auto revision = env.getRevision();
+  SceneGraph tool;
+  tool.setName("tool");
+  ASSERT_TRUE(tool.addLink(Link("mount")));
+  ASSERT_TRUE(tool.addLink(Link("tip")));
+  Joint attach("attach");
+  attach.type = JointType::FIXED;
+  attach.parent_link_id = env.getRootLinkId();
+  attach.child_link_id = "tool_mount";
+
+  ASSERT_FALSE(env.applyCommand(std::make_shared<AddSceneGraphCommand>(tool, attach, "tool_")));
+  EXPECT_EQ(env.getRevision(), revision);
+  EXPECT_EQ(env.getLink("tool_mount"), nullptr);
+
+  Joint edge("edge");
+  edge.type = JointType::FIXED;
+  edge.parent_link_id = "mount";
+  edge.child_link_id = "tip";
+  ASSERT_TRUE(tool.addJoint(edge));
+  attach.child_link_id = "tool_tip";
+  EXPECT_FALSE(env.applyCommand(std::make_shared<AddSceneGraphCommand>(tool, attach, "tool_")));
+  EXPECT_EQ(env.getRevision(), revision);
+  EXPECT_EQ(env.getLink("tool_tip"), nullptr);
+
+  attach.child_link_id = "tool_mount";
+  ASSERT_TRUE(env.applyCommand(std::make_shared<AddSceneGraphCommand>(tool, attach, "tool_")));
+  EXPECT_EQ(env.getRevision(), revision + 1);
+  EXPECT_EQ(env.getState().link_transforms.count("tool_tip"), 1U);
+
+  SceneGraph single;
+  single.setName("sensor");
+  ASSERT_TRUE(single.addLink(Link("base")));
+  EXPECT_TRUE(env.applyCommand(std::make_shared<AddSceneGraphCommand>(single, "sensor_")));
+  EXPECT_EQ(env.getState().link_transforms.count("sensor_base"), 1U);
+}
+
 TEST(TesseractEnvironmentUnit, EnvRejectInvalidJointEditsUnit)  // NOLINT
 {
   Environment env;
@@ -1723,13 +1763,16 @@ TEST(TesseractEnvironmentUnit, EnvRejectInvalidJointEditsUnit)  // NOLINT
   fresh.child_link_id = "fresh";
   reject(std::make_shared<AddLinkCommand>(Link("fresh"), fresh));
   EXPECT_EQ(env.getLink("fresh"), nullptr);
+  fresh.child_link_id = "tool_subgraph_base_link";
+  reject(std::make_shared<AddSceneGraphCommand>(*getSubSceneGraph(), fresh, "tool_"));
+  EXPECT_EQ(env.getLink(fresh.child_link_id), nullptr);
 
   joint.limits = std::make_shared<JointLimits>(-1, 1, 1, 2, 3, 4);
   ASSERT_TRUE(env.applyCommand(std::make_shared<MoveLinkCommand>(joint)));
   EXPECT_EQ(env.getJoint("motion")->parent_link_id, joint.parent_link_id);
 }
 
-TEST(TesseractEnvironmentUnit, EnvRejectInvalidStoredJointMoveUnit)  // NOLINT
+TEST(TesseractEnvironmentUnit, EnvRejectInvalidJointBeforeOFKTConstruction)  // NOLINT
 {
   auto graph = getSubSceneGraph();
   Joint joint("motion");
@@ -1740,15 +1783,17 @@ TEST(TesseractEnvironmentUnit, EnvRejectInvalidStoredJointMoveUnit)  // NOLINT
   joint.limits = std::make_shared<JointLimits>(-1, 1, 1, 2, 3, 4);
   ASSERT_TRUE(graph->addLink(Link("tip"), joint));
   Environment env;
-  ASSERT_TRUE(env.init(*graph));
-  const auto history = env.getCommandHistory();
-  const auto revision = env.getRevision();
-  const auto pose = env.getLinkTransform("tip");
-  EXPECT_FALSE(env.applyCommand(std::make_shared<MoveJointCommand>("motion", "subgraph_link_1")));
-  EXPECT_EQ(env.getJoint("motion")->parent_link_id, graph->getRoot());
-  EXPECT_EQ(env.getRevision(), revision);
-  EXPECT_EQ(env.getCommandHistory(), history);
-  EXPECT_EQ(env.getLinkTransform("tip").matrix(), pose.matrix());
+  EXPECT_FALSE(env.init(*graph));
+  EXPECT_FALSE(env.isInitialized());
+
+  Environment running;
+  ASSERT_TRUE(running.init(*getSubSceneGraph()));
+  const auto history = running.getCommandHistory();
+  const auto revision = running.getRevision();
+  EXPECT_FALSE(running.applyCommand(std::make_shared<AddSceneGraphCommand>(*graph, "invalid_")));
+  EXPECT_EQ(running.getRevision(), revision);
+  EXPECT_EQ(running.getCommandHistory(), history);
+  EXPECT_EQ(running.getLink("invalid_tip"), nullptr);
 }
 
 TEST(TesseractEnvironmentUnit, EnvContinuousJointLimitsUnit)  // NOLINT
@@ -1793,6 +1838,15 @@ TEST(TesseractEnvironmentUnit, EnvContinuousJointLimitsUnit)  // NOLINT
     const auto solver = env.getStateSolver()->getLimits();
     EXPECT_EQ(solver.joint_limits(0, 0), -4 * M_PI);
     EXPECT_EQ(solver.joint_limits(0, 1), 4 * M_PI);
+
+    Joint attach = joint.clone("attach");
+    attach.child_link_id = "tool_subgraph_base_link";
+    ASSERT_TRUE(env.applyCommand(std::make_shared<AddSceneGraphCommand>(*getSubSceneGraph(), attach, "tool_")));
+    const auto attached = env.getStateSolver()->getLimits();
+    ASSERT_EQ(attached.joint_limits.rows(), 2);
+    EXPECT_EQ(attached.joint_limits(1, 0), -4 * M_PI);
+    EXPECT_EQ(attached.joint_limits(1, 1), 4 * M_PI);
+    EXPECT_EQ(attached.velocity_limits(1, 1), missing ? 2 : 5);
   }
 }
 

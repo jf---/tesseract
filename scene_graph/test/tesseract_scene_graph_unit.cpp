@@ -379,6 +379,28 @@ TEST(TesseractSceneGraphUnit, TesseractSceneGraphAddLinkJointPairUnit)  // NOLIN
   checkSceneGraph(g);
 }
 
+TEST(TesseractSceneGraphUnit, AddLinkPreservesAllowedCollisionsOnInvalidLimits)  // NOLINT
+{
+  using namespace tesseract::scene_graph;
+  SceneGraph graph;
+  ASSERT_TRUE(graph.addLink(Link("base")));
+  graph.addAllowedCollision("base", "tool", "reserved");
+  const auto before = graph.clone();
+
+  Joint joint("mount");
+  joint.parent_link_id = "base";
+  joint.child_link_id = "tool";
+  joint.type = JointType::REVOLUTE;
+  EXPECT_FALSE(graph.addLink(Link("tool"), joint));
+  EXPECT_EQ(graph, *before);
+  EXPECT_TRUE(graph.isCollisionAllowed({ "base", "tool" }));
+
+  joint.limits = std::make_shared<JointLimits>(-1, 1, 0, 2, 3, 4);
+  ASSERT_TRUE(graph.addLink(Link("tool"), joint));
+  EXPECT_TRUE(graph.isCollisionAllowed({ "base", "tool" }));
+  EXPECT_TRUE(graph.isTree());
+}
+
 TEST(TesseractSceneGraphUnit, TesseractSceneGraphAddLinkUnit)  // NOLINT
 {
   using namespace tesseract::scene_graph;
@@ -1808,6 +1830,78 @@ TEST(TesseractSceneGraphUnit, TesseractSceneGraphInsertEmptyWithPrefixUnit)  // 
 
   // Inserting into an empty graph must produce a tree.
   EXPECT_TRUE(ng.isTree());
+}
+
+TEST(TesseractSceneGraphUnit, InsertSceneGraphValidatesAttachmentBeforeMutation)  // NOLINT
+{
+  using namespace tesseract::scene_graph;
+  const auto incoming = createTestSceneGraph();
+  for (const std::string prefix : { "", "r_" })
+  {
+    SCOPED_TRACE(prefix);
+    SceneGraph graph;
+    ASSERT_TRUE(graph.addLink(Link("base")));
+    const LinkId child(prefix + "link_1");
+    graph.addAllowedCollision("base", child, "reserved");
+    const auto before = graph.clone();
+    const auto reject = [&](const Joint& joint) {
+      SCOPED_TRACE(joint.getName() + " -> " + joint.child_link_id.name());
+      EXPECT_FALSE(graph.insertSceneGraph(incoming, joint, prefix));
+      EXPECT_EQ(graph, *before);
+      EXPECT_EQ(graph.getRoot(), before->getRoot());
+    };
+
+    Joint mount("mount");
+    mount.type = JointType::FIXED;
+    mount.parent_link_id = "missing";
+    mount.child_link_id = child;
+    reject(mount);
+    mount.parent_link_id = "base";
+    for (const auto& id : { LinkId{}, LinkId(prefix), LinkId(prefix + "missing"), LinkId("x_link_1") })
+    {
+      mount.child_link_id = id;
+      reject(mount);
+    }
+    mount.child_link_id = child;
+    reject(mount.clone(JointId{}));
+    reject(mount.clone(prefix + "joint_1"));
+    mount.type = JointType::REVOLUTE;
+    reject(mount);
+
+    mount.limits = std::make_shared<JointLimits>(-1, 1, 0, 2, 3, 4);
+    ASSERT_TRUE(graph.insertSceneGraph(incoming, mount, prefix));
+    EXPECT_TRUE(graph.isTree());
+    EXPECT_TRUE(graph.isCollisionAllowed({ "base", child }));
+    EXPECT_TRUE(graph.isCollisionAllowed({ child, prefix + "link_2" }));
+  }
+}
+
+TEST(TesseractSceneGraphUnit, InsertSceneGraphRejectsDanglingJointBeforeMutation)  // NOLINT
+{
+  using namespace tesseract::scene_graph;
+  auto incoming = createTestSceneGraph();
+  auto joint = boost::get(boost::edge_joint, incoming)[incoming.getEdge("joint_1")];
+  SceneGraph graph;
+  ASSERT_TRUE(graph.addLink(Link("r_missing")));
+  const auto before = graph.clone();
+
+  // An incoming endpoint must resolve inside the source, even if its prefixed name exists here.
+  joint->parent_link_id = "missing";
+  EXPECT_FALSE(graph.insertSceneGraph(incoming, "r_"));
+  EXPECT_EQ(graph, *before);
+  joint->parent_link_id = "link_1";
+  joint->child_link_id = "missing";
+  EXPECT_FALSE(graph.insertSceneGraph(incoming, "r_"));
+  EXPECT_EQ(graph, *before);
+  joint->child_link_id = "link_2";
+  joint->type = JointType::REVOLUTE;
+  EXPECT_FALSE(graph.insertSceneGraph(incoming, "r_"));
+  EXPECT_EQ(graph, *before);
+
+  joint->type = JointType::FIXED;
+  ASSERT_TRUE(graph.insertSceneGraph(incoming, "r_"));
+  EXPECT_EQ(graph.getSourceLink("r_joint_1"), graph.getLink("r_link_1"));
+  EXPECT_EQ(graph.getTargetLink("r_joint_1"), graph.getLink("r_link_2"));
 }
 
 TEST(TesseractSceneGraphUnit, TesseractSceneGraphInsertWithoutJointNoPrefixUnit)  // NOLINT

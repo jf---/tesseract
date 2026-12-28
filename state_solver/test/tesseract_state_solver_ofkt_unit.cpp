@@ -358,12 +358,21 @@ TEST(TesseractStateSolverUnit, OFKTSetStateRejectsInvalidIdsAtomically)  // NOLI
   reject(solver.getActiveJointIds(), Eigen::VectorXd::Ones(2).eval());
   reject(std::vector<JointId>{ slide.getId(), slide.getId() }, Eigen::Vector2d(0.5, 0.25));
   const double invalid = std::numeric_limits<double>::quiet_NaN();
-  reject(SceneState::JointValues{ { slide.getId(), invalid } });
-  reject(Eigen::VectorXd::Constant(1, invalid).eval());
-  reject(solver.getActiveJointIds(), Eigen::VectorXd::Constant(1, invalid).eval());
+  // A registered sensor can be unavailable. Preserve the measurement for
+  // inspection, then verify that a valid reading restores the actual FK.
+  const Eigen::VectorXd missing = Eigen::VectorXd::Constant(1, invalid);
+  solver.setState(SceneState::JointValues{ { slide.getId(), invalid } });
+  EXPECT_TRUE(std::isnan(solver.getState().joints.at(slide.getId())));
+  solver.setState(q);
+  solver.setState(missing);
+  EXPECT_TRUE(std::isnan(solver.getState().joints.at(slide.getId())));
+  solver.setState(q);
+  solver.setState(solver.getActiveJointIds(), missing);
+  EXPECT_TRUE(std::isnan(solver.getState().joints.at(slide.getId())));
   auto invalid_pose = shift;
   invalid_pose.translation().z() = invalid;
-  reject(valid, JointIdTransformMap{ { pose.getId(), invalid_pose } });
+  solver.setState(valid, JointIdTransformMap{ { pose.getId(), invalid_pose } });
+  EXPECT_TRUE(std::isnan(solver.getState().floating_joints.at(pose.getId()).translation().z()));
 
   solver.setState(valid, offset);
   EXPECT_EQ(solver.getState().joints.at(slide.getId()), 0.5);
@@ -400,6 +409,51 @@ TEST(TesseractStateSolverUnit, OFKTExactScalarChange)  // NOLINT
     solver.setState(next);
     check(solver.getState());
   }
+}
+
+TEST(TesseractStateSolverUnit, OFKTExactFloatingChange)  // NOLINT
+{
+  OFKTStateSolver solver("world");
+  Joint pose("pose");
+  pose.type = JointType::FLOATING;
+  pose.parent_link_id = "world";
+  pose.child_link_id = "base";
+  ASSERT_TRUE(solver.addLink(Link("base"), pose));
+  Joint slide("slide");
+  slide.type = JointType::PRISMATIC;
+  slide.parent_link_id = "base";
+  slide.child_link_id = "tip";
+  slide.axis = Eigen::Vector3d::UnitX();
+  slide.limits = std::make_shared<JointLimits>(-1, 1, 1, 1, 1, 1);
+  ASSERT_TRUE(solver.addLink(Link("tip"), slide));
+
+  constexpr double step = 0x1p-34;
+  Eigen::Isometry3d shift = Eigen::Isometry3d::Identity();
+  shift.translation().y() = step;
+  const tesseract::common::JointIdTransformMap poses{ { "pose", shift } };
+  const SceneState::JointValues joints{ { "slide", step } };
+  const Eigen::VectorXd q = Eigen::VectorXd::Constant(1, step);
+  const auto check = [](const SceneState& state, double x, double y) {
+    EXPECT_EQ(state.joints.at("slide"), x);
+    EXPECT_EQ(state.floating_joints.at("pose").translation().y(), y);
+    EXPECT_EQ(state.joint_transforms.at("pose").translation().y(), y);
+    EXPECT_EQ(state.link_transforms.at("base").translation().y(), y);
+    EXPECT_EQ(state.joint_transforms.at("slide").translation(), Eigen::Vector3d(x, y, 0));
+    EXPECT_EQ(state.link_transforms.at("tip").translation(), Eigen::Vector3d(x, y, 0));
+  };
+
+  check(solver.getState(joints), step, 0);
+  check(solver.getState(poses), 0, step);
+  check(solver.getState(joints, poses), step, step);
+  check(solver.getState(q, poses), step, step);
+  check(solver.getState(solver.getActiveJointIds(), q, poses), step, step);
+  tesseract::common::LinkIdTransformMap fk;
+  solver.getLinkTransforms(fk, solver.getActiveJointIds(), q, poses);
+  EXPECT_EQ(fk.at("base").translation().y(), step);
+  EXPECT_EQ(fk.at("tip").translation(), Eigen::Vector3d(step, step, 0));
+  check(solver.getState(), 0, 0);
+  solver.setState(joints, poses);
+  check(solver.getState(), step, step);
 }
 
 // Every OFKT entrypoint that overlays user-supplied floating-joint values must reject an unknown
