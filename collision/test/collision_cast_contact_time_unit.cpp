@@ -1,6 +1,7 @@
 #include <tesseract/common/macros.h>
 TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 #include <gtest/gtest.h>
+#include <BulletCollision/CollisionShapes/btConvexHullShape.h>
 TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
 #include <tesseract/collision/bullet/bullet_cast_simple_manager.h>
@@ -10,6 +11,31 @@ TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
 using namespace tesseract::collision;
 using namespace tesseract::collision::test_suite::detail;
+
+TEST(TesseractCollisionUnit, BulletCastOffCentreEdgeSupport)  // NOLINT
+{
+  using namespace tesseract::collision::bullet_internal;
+  btConvexHullShape hull;
+  for (const auto& vertex : { btVector3(1, 0, -0.75), btVector3(1, 0, 0.75), btVector3(0, 2, 1), btVector3(0, 0, 0) })
+    hull.addPoint(vertex);
+  hull.setMargin(0);
+  const btMatrix3x3 turn(0, 0, 1, 0, 1, 0, -1, 0, 0);
+  CastHullShape cast(&hull, btTransform(turn, btVector3(0, 0, 0)));
+  const btTransform start = btTransform::getIdentity();
+  btCollisionObject object;
+  const btCollisionObjectWrapper wrapper(nullptr, &cast, &object, start, -1, -1);
+  // A contact at y=1 is halfway from the edge to the final tip at y=2.
+  for (const double height : { -0.25, 0.0, 0.25 })
+  {
+    ContactResult contact;
+    contact.transform[1].setIdentity();
+    calculateContinuousData(&contact, &wrapper, btVector3(1, 1, btScalar(height)), btVector3(1, 0, 0), start, 1);
+    EXPECT_EQ(contact.cc_time[1], 0.5);
+    ASSERT_TRUE(contact.cc_supports[1]);
+    EXPECT_DOUBLE_EQ(contact.cc_supports[1]->start_local.z(), 2 * height);
+    EXPECT_EQ(contact.cc_supports[1]->end_local, Eigen::Vector3d(0, 2, 1));
+  }
+}
 
 TEST(TesseractCollisionUnit, BulletCastSupportsInLinkFrame)  // NOLINT
 {

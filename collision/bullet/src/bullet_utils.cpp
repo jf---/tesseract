@@ -61,6 +61,7 @@ TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
 #include <tesseract/geometry/geometries.h>
+#include <tesseract/collision/cast_support.h>
 #include <tesseract/common/utils.h>
 
 namespace tesseract::collision::bullet_internal
@@ -756,7 +757,10 @@ void GetAverageSupport(const btConvexShape* shape, const btVector3& localNormal,
   }
 }
 
-bool GetSupportSegmentDirection(const btConvexShape* shape, const btVector3& localNormal, btVector3& outdir)
+static bool supportSegmentDirection(const btConvexShape* shape,
+                                    const btVector3& localNormal,
+                                    btVector3& outdir,
+                                    std::vector<Eigen::Vector3d>* face)
 {
   const auto* pshape = dynamic_cast<const btPolyhedralConvexShape*>(shape);
   if (pshape != nullptr)
@@ -780,6 +784,9 @@ bool GetSupportSegmentDirection(const btConvexShape* shape, const btVector3& loc
       pshape->getVertex(i, pt);
       if (pt.dot(localNormal) < maxSupport - BULLET_EPSILON)
         continue;
+
+      if (face != nullptr)
+        face->push_back(convertBtToEigen(pt));
 
       if (furthestDist2 < 0)
       {
@@ -840,6 +847,11 @@ bool GetSupportSegmentDirection(const btConvexShape* shape, const btVector3& loc
   outdir.setValue(0, 0, 0);
   outdir[axis] = 1;
   return true;
+}
+
+bool GetSupportSegmentDirection(const btConvexShape* shape, const btVector3& localNormal, btVector3& outdir)
+{
+  return supportSegmentDirection(shape, localNormal, outdir, nullptr);
 }
 
 btTransform getLinkTransformFromCOW(const btCollisionObjectWrapper* cow)
@@ -1020,9 +1032,13 @@ void calculateContinuousData(ContactResult* col,
     btVector3 path_across = shape_ptWorld1 - shape_ptWorld0;
     btVector3 segment_dir(0, 0, 0);
     btVector3 segment_dirLocal;
-    if (GetSupportSegmentDirection(shape->m_shape, shape_normalLocal0, segment_dirLocal))
+    // Reuse the tied vertices found by the segment scan. No additional mesh pass.
+    thread_local cast_support::SupportFaces faces;
+    for (auto& face : faces)
+      face.clear();
+    if (supportSegmentDirection(shape->m_shape, shape_normalLocal0, segment_dirLocal, &faces[0]))
       segment_dir += shape_tfWorld0.getBasis() * segment_dirLocal;
-    if (GetSupportSegmentDirection(shape->m_shape, shape_normalLocal1, segment_dirLocal))
+    if (supportSegmentDirection(shape->m_shape, shape_normalLocal1, segment_dirLocal, &faces[1]))
     {
       const btVector3 segment_dir1 = shape_tfWorld1.getBasis() * segment_dirLocal;
       segment_dir += (segment_dir.dot(segment_dir1) < 0) ? -segment_dir1 : segment_dir1;
@@ -1062,6 +1078,26 @@ void calculateContinuousData(ContactResult* col,
     else
     {
       col->cc_time[link_index] = static_cast<double>(l0c / (l0c + l1c));
+    }
+
+    // Only the two supports enter the endpoint Jacobians. Keep the public
+    // Bullet witness and the segment's time convention for the other users.
+    if (is_segment && col->cc_type[link_index] == ContinuousCollisionType::CCType_Between &&
+        (faces[0].size() > 1 || faces[1].size() > 1))
+    {
+      auto start = convertBtToEigen(shape_ptLocal0);
+      auto end = convertBtToEigen(shape_ptLocal1);
+      const auto relative = convertBtToEigen(shape->m_t01);
+      const auto witness = convertBtToEigen(shape_tfWorld0.invXform(pt_world));
+      const double time = col->cc_time[link_index];
+      double reconstructed = time;
+      cast_support::resolveFaceWitness(
+          faces, relative, convertBtToEigen(shape_normalLocal0), witness, start, end, reconstructed);
+      // The projected time is independently determined across the support
+      // segment. The reconstructed pair must reproduce that same witness.
+      const Eigen::Vector3d blend = (1 - time) * start + time * (relative * end);
+      if ((blend - witness).norm() <= BULLET_EPSILON)
+        col->cc_supports[link_index] = CastSupportPoints{ s * start, s * end };
     }
   }
 }
