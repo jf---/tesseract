@@ -30,6 +30,7 @@ TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 #include <Eigen/Geometry>
 #include <vector>
 #include <memory>
+#include <optional>
 #include <array>
 #include <unordered_map>
 #include <unordered_set>
@@ -87,6 +88,20 @@ static const std::vector<std::string> ContactTestTypeStrings = {
   "LIMITED",
 };
 
+/** Support points of one link on the two ends of the cast that produced a contact.
+ * Points are in the link frame (metres). Times are fractions of the enclosing segment.
+ * A backend can split a cast internally, independently of trajectory subdivision.
+ */
+struct CastSupportPoints
+{
+  Eigen::Vector3d start_local;
+  Eigen::Vector3d end_local;
+  double start_time{ 0.0 };
+  double end_time{ 1.0 };
+
+  bool operator==(const CastSupportPoints& rhs) const;
+};
+
 struct ContactResult
 {
   // LCOV_EXCL_START
@@ -132,6 +147,9 @@ struct ContactResult
    * if only one contact point is provided which means nearest_points[0] must equal nearest_points[1].
    */
   bool single_contact_point{ false };
+
+  /** Per-link supports for interior cast derivatives. The public nearest point remains the geometric witness. */
+  std::array<std::optional<CastSupportPoints>, 2> cc_supports{};
 
   ContactResult() = default;
 

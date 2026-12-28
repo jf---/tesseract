@@ -27,6 +27,11 @@
 #include <tesseract/common/macros.h>
 TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 #include <cereal/cereal.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <string_view>
 #include <cereal/types/atomic.hpp>
 #include <cereal/types/array.hpp>
 #include <cereal/types/unordered_map.hpp>
@@ -48,12 +53,78 @@ namespace tesseract::collision
 /************************************************/
 
 template <class Archive>
+void serialize(Archive& ar, CastSupportPoints& pair)
+{
+  ar(cereal::make_nvp("start_local", pair.start_local),
+     cereal::make_nvp("end_local", pair.end_local),
+     cereal::make_nvp("start_time", pair.start_time),
+     cereal::make_nvp("end_time", pair.end_time));
+  if (!pair.start_local.allFinite() || !pair.end_local.allFinite() ||
+      !(0.0 <= pair.start_time && pair.start_time < pair.end_time && pair.end_time <= 1.0))
+    throw cereal::Exception("Invalid continuous contact supports");
+}
+
+namespace detail
+{
+// The original contact is unversioned. A class version would consume bytes of
+// the distance. Keep ordinary records unchanged, including inside mixed maps.
+// In binary the link array starts with a string length. Its maximum unsigned
+// value cannot represent a string and a legacy reader rejects it on resize.
+template <class Archive>
+void contactLinks(Archive& ar, ContactResult& contact)
+{
+  constexpr auto extended = std::numeric_limits<cereal::size_type>::max();
+  constexpr auto names = "cast_link_names";
+  if constexpr (Archive::is_saving::value)
+  {
+    if (!contact.cc_supports[0] && !contact.cc_supports[1])
+    {
+      ar(cereal::make_nvp("link_names", contact.link_ids));
+      return;
+    }
+    if constexpr (!cereal::traits::is_text_archive<Archive>::value)
+      ar(extended);
+  }
+  else
+  {
+    contact.cc_supports = {};
+    if constexpr (cereal::traits::is_text_archive<Archive>::value)
+    {
+      const auto* key = ar.getNodeName();
+      if (key == nullptr || std::string_view(key) != "cast_version")
+      {
+        ar(cereal::make_nvp("link_names", contact.link_ids));
+        return;
+      }
+    }
+    else
+    {
+      static_assert(std::numeric_limits<cereal::size_type>::digits > std::numeric_limits<std::ptrdiff_t>::digits);
+      cereal::size_type length{};
+      ar(length);
+      if (length != extended)
+      {
+        std::string first(static_cast<std::size_t>(length), '\0');
+        ar(cereal::binary_data(first.data(), length), contact.link_ids[1]);
+        contact.link_ids[0] = tesseract::common::LinkId(std::move(first));
+        return;
+      }
+    }
+  }
+  std::uint8_t version{ 1 };
+  ar(cereal::make_nvp("cast_version", version));
+  if (version != 1)
+    throw cereal::Exception("Unknown cast support version");
+  ar(cereal::make_nvp(names, contact.link_ids), cereal::make_nvp("cc_supports", contact.cc_supports));
+}
+}  // namespace detail
+
+template <class Archive>
 void serialize(Archive& ar, tesseract::collision::ContactResult& g)
 {
   ar(cereal::make_nvp("distance", g.distance));
   ar(cereal::make_nvp("type_id", g.type_id));
-  // Keep the "link_names" archive key though the field is link_ids (the ids serialize as their names).
-  ar(cereal::make_nvp("link_names", g.link_ids));
+  detail::contactLinks(ar, g);
   ar(cereal::make_nvp("shape_id", g.shape_id));
   ar(cereal::make_nvp("subshape_id", g.subshape_id));
   ar(cereal::make_nvp("nearest_points", g.nearest_points));

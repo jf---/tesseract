@@ -984,6 +984,10 @@ void calculateContinuousData(ContactResult* col,
   GetAverageSupport(shape->m_shape, shape_normalLocal1, shape_localsup1, shape_ptLocal1);
   btVector3 shape_ptWorld1 = shape_tfWorld1 * shape_ptLocal1;
 
+  // The shape pose in the link frame is the same at both ends of the cast.
+  col->cc_supports[link_index] =
+      CastSupportPoints{ s * convertBtToEigen(shape_ptLocal0), s * convertBtToEigen(shape_ptLocal1) };
+
   btScalar shape_sup0 = normal_world.dot(shape_ptWorld0);
   btScalar shape_sup1 = normal_world.dot(shape_ptWorld1);
 

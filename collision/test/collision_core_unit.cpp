@@ -8,6 +8,7 @@ TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 #include <stdexcept>
 #include <vector>
 #include <string>
+#include <cereal/archives/binary.hpp>
 #include <cereal/archives/json.hpp>
 TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
@@ -783,6 +784,97 @@ TEST(TesseractCoreUnit, scaleVerticesUnit)  // NOLINT
   EXPECT_TRUE(test_vertices[7].isApprox(Eigen::Vector3d(10, 10, 0)));
 }
 
+TEST(TesseractCoreUnit, UntimedPairUsesTheSubsegmentStart)  // NOLINT
+{
+  using namespace tesseract::collision;
+  const ContactResultMap::KeyType key("a", "b");
+  ContactResult contact;
+  contact.link_ids = { "a", "b" };
+  ContactResultMap input, output;
+  input.addContactResult(key, contact);
+  output.addInterpolatedCollisionResults(input, 1, 3, { contact.link_ids[0] }, 0.25, false);
+  const auto& result = output.getContainer().at(key).front();
+  EXPECT_EQ(result.cc_time[0], 0.25);
+  EXPECT_EQ(result.cc_type[0], ContinuousCollisionType::CCType_Between);
+  EXPECT_EQ(result.cc_time[1], -1);
+  EXPECT_EQ(result.cc_type[1], ContinuousCollisionType::CCType_None);
+}
+
+TEST(TesseractCoreUnit, CastSupportsMixedArchives)  // NOLINT
+{
+  using namespace tesseract::collision;
+  using tesseract::common::Serialization;
+  ContactResult legacy;
+  legacy.link_ids = { "first", "second" };
+  ContactResult middle = legacy;
+  middle.cc_type[1] = ContinuousCollisionType::CCType_Between;
+  middle.cc_time[1] = 0.25;
+  middle.cc_supports[1] = CastSupportPoints{ { 2, 3, 0 }, { 2, -3, 0 } };
+  ContactResult both = middle;
+  both.cc_type[0] = middle.cc_type[1];
+  both.cc_time[0] = middle.cc_time[1];
+  both.cc_supports[0] = CastSupportPoints{ { 1, 0, 0 }, { 1, 0, 0 } };
+  ContactResultMap contacts;
+  const tesseract::common::LinkIdPair key{ "first", "second" };
+  contacts.addContactResult(key, legacy);
+  contacts.addContactResult(key, middle);
+  contacts.addContactResult(key, both);
+  contacts.addContactResult(key, legacy);
+  EXPECT_EQ(contacts,
+            Serialization::fromArchiveStringJSON<ContactResultMap>(Serialization::toArchiveStringJSON(contacts)));
+  EXPECT_EQ(contacts,
+            Serialization::fromArchiveStringXML<ContactResultMap>(Serialization::toArchiveStringXML(contacts)));
+
+  std::stringstream buffer;
+  constexpr int tail = 123;
+  {
+    cereal::BinaryOutputArchive out(buffer);
+    out(contacts, tail);
+  }
+  ContactResultMap loaded;
+  int terminator = 0;
+  cereal::BinaryInputArchive in(buffer);
+  in(loaded, terminator);
+  EXPECT_EQ(loaded, contacts);
+  EXPECT_EQ(terminator, tail);
+}
+
+TEST(TesseractCoreUnit, ReadLegacyBinaryContactIntoReusedStorage)  // NOLINT
+{
+  using namespace tesseract::collision;
+  ContactResult old;
+  old.link_ids = { "first", "second" };
+  old.distance = 0.125;
+  std::stringstream buffer;
+  {
+    cereal::BinaryOutputArchive out(buffer);
+    // Write the original, unversioned record independently of the current serializer.
+    const std::array<std::string, 2> names{ "first", "second" };
+    out(old.distance,
+        old.type_id,
+        names,
+        old.shape_id,
+        old.subshape_id,
+        old.nearest_points,
+        old.nearest_points_local,
+        old.transform,
+        old.normal,
+        old.cc_time,
+        old.cc_type,
+        old.cc_transform,
+        old.single_contact_point);
+    out(old);
+  }
+  ContactResult first;
+  first.cc_supports[0] = CastSupportPoints{ { 1, 0, 0 }, { 0, 1, 0 } };
+  ContactResult second;
+  cereal::BinaryInputArchive in(buffer);
+  in(first, second);
+  EXPECT_FALSE(first.cc_supports[0]);
+  EXPECT_EQ(old, first);
+  EXPECT_EQ(old, second);
+}
+
 TEST(TesseractCoreUnit, ContactResultsUnit)  // NOLINT
 {
   tesseract::collision::ContactResult results;
@@ -871,6 +963,41 @@ TEST(TesseractCoreUnit, ContactResultsUnit)  // NOLINT
   EXPECT_EQ(results.single_contact_point, false);
 
   tesseract::common::testSerialization<tesseract::collision::ContactResult>(results, "ContactResult");
+}
+
+TEST(TesseractCoreUnit, CastSupportsFollowContactSlots)  // NOLINT
+{
+  using namespace tesseract::collision;
+  const ContactResultMap::KeyType key("first", "second");
+  ContactResult contact;
+  contact.link_ids = { key.second(), key.first() };
+  EXPECT_FALSE(contact.cc_supports[0]);
+  EXPECT_FALSE(contact.cc_supports[1]);
+  contact.cc_time[1] = 0.5;
+  contact.cc_type[1] = ContinuousCollisionType::CCType_Between;
+  const auto empty = contact;
+  contact.cc_supports[1] = CastSupportPoints{ Eigen::Vector3d::UnitX(), Eigen::Vector3d::UnitY() };
+  EXPECT_NE(contact, empty);
+
+  ContactResultMap input, output;
+  input.addContactResult(key, contact);
+  output.addInterpolatedCollisionResults(input, 1, 1, { key.first() }, 0.5, false);
+  ContactResultVector results;
+  output.flattenMoveResults(results);
+  ASSERT_EQ(results.size(), 1U);
+  contact.cc_time[1] = 0.75;
+  contact.cc_supports[1]->start_time = 0.5;
+  EXPECT_EQ(results.front(), contact);
+  ASSERT_TRUE(results.front().cc_supports[1]);
+  results.front().cc_supports[1]->start_local.setZero();
+  EXPECT_NE(results.front(), contact);
+  results.front() = contact;
+  results.front().cc_supports[1]->end_local.setZero();
+  EXPECT_NE(results.front(), contact);
+
+  contact.cc_supports[0] = contact.cc_supports[1];
+  contact.clear();
+  EXPECT_EQ(contact, ContactResult{});
 }
 
 TEST(TesseractCoreUnit, InterpolationRespectsActiveSet)  // NOLINT

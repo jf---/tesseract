@@ -33,6 +33,12 @@ TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
 namespace tesseract::collision
 {
+bool CastSupportPoints::operator==(const CastSupportPoints& rhs) const
+{
+  return start_local.isApprox(rhs.start_local) && end_local.isApprox(rhs.end_local) && start_time == rhs.start_time &&
+         end_time == rhs.end_time;
+}
+
 void ContactResult::clear()
 {
   distance = std::numeric_limits<double>::max();
@@ -58,6 +64,7 @@ void ContactResult::clear()
   cc_transform[0] = Eigen::Isometry3d::Identity();
   cc_transform[1] = Eigen::Isometry3d::Identity();
   single_contact_point = false;
+  cc_supports = {};
 }
 
 bool ContactResult::operator==(const ContactResult& rhs) const
@@ -81,6 +88,7 @@ bool ContactResult::operator==(const ContactResult& rhs) const
   ret_val &= cc_transform[0].isApprox(rhs.cc_transform[0]);
   ret_val &= cc_transform[1].isApprox(rhs.cc_transform[1]);
   ret_val &= (single_contact_point == rhs.single_contact_point);
+  ret_val &= (cc_supports == rhs.cc_supports);
 
   return ret_val;
 }
@@ -156,13 +164,14 @@ void ContactResultMap::addInterpolatedCollisionResults(
     // Update cc_time and cc_type
     for (auto& r : pair.second)
     {
-      // Iterate over the two time values in r.cc_time
+      // A wholly untimed pair is a sample at the beginning of the subsegment.
+      // In an actual cast, an untimed counterpart (e.g. a plane) stays untimed.
+      const bool untimed_pair = r.cc_time[0] < 0 && r.cc_time[1] < 0;
       for (size_t j = 0; j < 2; ++j)
       {
         if (isLinkActive(active_link_ids, r.link_ids[j]))
         {
-          // An active plane has no sweep time. Point checks still time every active link.
-          if (!point_in_time && r.cc_time[j] < 0)
+          if (!point_in_time && !untimed_pair && r.cc_time[j] < 0)
             continue;
 
           if (sub_segment_index == 0 &&
@@ -174,7 +183,17 @@ void ContactResultMap::addInterpolatedCollisionResults(
           else
             r.cc_type[j] = tesseract::collision::ContinuousCollisionType::CCType_Between;
 
-          const double local_time = point_in_time ? 0.0 : r.cc_time[j];
+          if (point_in_time)
+            r.cc_supports[j].reset();
+          else if (auto& supports = r.cc_supports[j])
+          {
+            const auto part = static_cast<double>(sub_segment_index);
+            supports->start_time = (part + supports->start_time) * segment_dt;
+            supports->end_time = sub_segment_index == sub_segment_last_index && supports->end_time == 1.0 ?
+                                     1.0 :
+                                     (part + supports->end_time) * segment_dt;
+          }
+          const double local_time = (point_in_time || untimed_pair) ? 0.0 : r.cc_time[j];
           r.cc_time[j] = r.cc_type[j] == ContinuousCollisionType::CCType_Time1 ?
                              1.0 :
                              (static_cast<double>(sub_segment_index) + local_time) * segment_dt;

@@ -5,10 +5,34 @@ TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
 #include <tesseract/collision/bullet/bullet_cast_simple_manager.h>
 #include <tesseract/collision/bullet/bullet_cast_bvh_manager.h>
+#include <tesseract/collision/bullet/bullet_utils.h>
 #include <tesseract/collision/test_suite/collision_cast_contact_time_unit.hpp>
 
 using namespace tesseract::collision;
 using namespace tesseract::collision::test_suite::detail;
+
+TEST(TesseractCollisionUnit, BulletCastSupportsInLinkFrame)  // NOLINT
+{
+  using namespace tesseract::collision::bullet_internal;
+  // The sphere is two units along link X. A quarter turn maps world +X to local -Y at the end.
+  btSphereShape sphere(1);
+  const btMatrix3x3 turn(0, -1, 0, 1, 0, 0, 0, 0, 1);
+  CastHullShape cast(&sphere, btTransform(turn, btVector3(0, 4, 0)));
+  const btTransform link(btMatrix3x3::getIdentity(), btVector3(8, 0, 0));
+  const btTransform shape(btMatrix3x3::getIdentity(), btVector3(10, 0, 0));
+  btCollisionObject object;
+  const btCollisionObjectWrapper wrapper(nullptr, &cast, &object, shape, -1, -1);
+  ContactResult contact;
+  contact.transform[1] = convertBtToEigen(link);
+  calculateContinuousData(&contact, &wrapper, btVector3(11, 2, 0), btVector3(1, 0, 0), link.inverse(), 1);
+
+  EXPECT_EQ(contact.cc_time[1], 0.5);
+  EXPECT_EQ(contact.nearest_points_local[1], Eigen::Vector3d(2.5, -0.5, 0));
+  EXPECT_FALSE(contact.cc_supports[0]);
+  ASSERT_TRUE(contact.cc_supports[1]);
+  EXPECT_EQ(contact.cc_supports[1]->start_local, Eigen::Vector3d(3, 0, 0));
+  EXPECT_EQ(contact.cc_supports[1]->end_local, Eigen::Vector3d(2, -1, 0));
+}
 
 TEST(TesseractCollisionUnit, BulletCastSimpleContactTimeCylinderUnit)  // NOLINT
 {
