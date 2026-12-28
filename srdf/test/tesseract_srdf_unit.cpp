@@ -2178,6 +2178,21 @@ TEST(TesseractSRDFUnit, ParseConfigFilePathUnit)  // NOLINT
   }
 }
 
+TEST(TesseractSRDFUnit, ConfigIncludesRelativeToYamlFile)  // NOLINT
+{
+  tesseract::common::GeneralResourceLocator locator;
+  const auto dir = std::filesystem::absolute(__FILE__).parent_path() / "relative_includes";
+  const auto config = tesseract::common::loadYamlFile((dir / "config" / "plugins.yaml").string(), locator);
+  ASSERT_EQ(config["kinematic_plugins"]["search_libraries"][0].as<std::string>(), "nested_kinematics");
+
+  tesseract::srdf::SRDFModel model;
+  model.initFile(*getABBSceneGraph(), (dir / "robot.srdf").string(), locator);
+  EXPECT_EQ(model.kinematics_information.kinematics_plugin_info.search_libraries,
+            std::vector<std::string>{ "nested_kinematics" });
+  EXPECT_EQ(model.contact_managers_plugin_info.search_libraries, std::vector<std::string>{ "nested_contact" });
+  EXPECT_EQ(model.calibration_info.joints.count(tesseract::common::JointId("joint_1")), 1U);
+}
+
 TEST(TesseractSRDFUnit, ParseContactManagersPluginConfigUnit)  // NOLINT
 {
   std::array<int, 3> version{ 1, 0, 0 };

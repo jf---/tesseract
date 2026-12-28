@@ -25,6 +25,7 @@
 #include <tesseract/common/macros.h>
 TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 #include <tinyxml2.h>
+#include <utility>
 TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
 #include <tesseract/scene_graph/graph.h>
@@ -38,9 +39,12 @@ TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
 namespace tesseract::srdf
 {
-std::filesystem::path parseConfigFilePath(const tesseract::common::ResourceLocator& locator,
-                                          const tinyxml2::XMLElement* xml_element,
-                                          const std::array<int, 3>& /*version*/)
+namespace
+{
+std::pair<std::filesystem::path, tesseract::common::Resource::Ptr>
+parseConfigFile(const tesseract::common::ResourceLocator& locator,
+                const tinyxml2::XMLElement* xml_element,
+                const std::array<int, 3>& /*version*/)
 {
   std::string filename;
   int status = tesseract::common::QueryStringAttributeRequired(xml_element, "filename", filename);
@@ -58,7 +62,15 @@ std::filesystem::path parseConfigFilePath(const tesseract::common::ResourceLocat
                              ": config file does not exist: "
                              "'" +
                              file_path.string() + "'.");
-  return file_path;
+  return { file_path, resource };
+}
+}  // namespace
+
+std::filesystem::path parseConfigFilePath(const tesseract::common::ResourceLocator& locator,
+                                          const tinyxml2::XMLElement* xml_element,
+                                          const std::array<int, 3>& version)
+{
+  return parseConfigFile(locator, xml_element, version).first;
 }
 
 tesseract::common::CalibrationInfo parseCalibrationConfig(const tesseract::scene_graph::SceneGraph& scene_graph,
@@ -66,12 +78,12 @@ tesseract::common::CalibrationInfo parseCalibrationConfig(const tesseract::scene
                                                           const tinyxml2::XMLElement* xml_element,
                                                           const std::array<int, 3>& version)
 {
-  std::filesystem::path cal_config_file_path = parseConfigFilePath(locator, xml_element, version);
+  const auto [cal_config_file_path, resource] = parseConfigFile(locator, xml_element, version);
   YAML::Node config;
   try
   {
     config = YAML::LoadFile(cal_config_file_path.string());
-    tesseract::common::processYamlIncludeDirective(config, locator);
+    tesseract::common::processYamlIncludeDirective(config, *resource);
   }
   // LCOV_EXCL_START
   catch (...)
@@ -158,12 +170,12 @@ tesseract::common::KinematicsPluginInfo parseKinematicsPluginConfig(const tesser
                                                                     const tinyxml2::XMLElement* xml_element,
                                                                     const std::array<int, 3>& version)
 {
-  std::filesystem::path kin_plugin_file_path = parseConfigFilePath(locator, xml_element, version);
+  const auto [kin_plugin_file_path, resource] = parseConfigFile(locator, xml_element, version);
   YAML::Node config;
   try
   {
     config = YAML::LoadFile(kin_plugin_file_path.string());
-    tesseract::common::processYamlIncludeDirective(config, locator);
+    tesseract::common::processYamlIncludeDirective(config, *resource);
   }
   // LCOV_EXCL_START
   catch (...)
@@ -227,12 +239,12 @@ parseContactManagersPluginConfig(const tesseract::common::ResourceLocator& locat
                                  const tinyxml2::XMLElement* xml_element,
                                  const std::array<int, 3>& version)
 {
-  std::filesystem::path cm_plugin_file_path = parseConfigFilePath(locator, xml_element, version);
+  const auto [cm_plugin_file_path, resource] = parseConfigFile(locator, xml_element, version);
   YAML::Node config;
   try
   {
     config = YAML::LoadFile(cm_plugin_file_path.string());
-    tesseract::common::processYamlIncludeDirective(config, locator);
+    tesseract::common::processYamlIncludeDirective(config, *resource);
   }
   // LCOV_EXCL_START
   catch (...)

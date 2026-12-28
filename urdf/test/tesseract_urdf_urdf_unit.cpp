@@ -829,6 +829,36 @@ TEST(TesseractURDFUnit, write_mesh_scale_round_trip)  // NOLINT
   }
 }
 
+TEST(TesseractURDFUnit, write_mesh_large_scale_preserves_small_coordinates)  // NOLINT
+{
+  const auto package = makeTempPackage("small_coordinates_pkg");
+  tesseract::common::GeneralResourceLocator locator(std::vector<std::filesystem::path>{ package.parent_path() });
+  auto vertices = std::make_shared<tesseract::common::VectorVector3d>();
+  vertices->emplace_back(1e-5, 1e-3, 0);
+  vertices->emplace_back(1e-5, 1, 0);
+  vertices->emplace_back(1e-5, 1e-3, 1);
+  auto faces = std::make_shared<Eigen::VectorXi>(4);
+  *faces << 3, 0, 1, 2;
+  const Eigen::Vector3d scale(1000, 1000, 1);
+  auto mesh = std::make_shared<tesseract::geometry::Mesh>(vertices, faces, nullptr, scale);
+  tinyxml2::XMLDocument doc;
+  const auto* output = tesseract::urdf::writeMesh(mesh, doc, package.string(), "triangle.ply");
+
+  tesseract::common::VectorVector3d stored;
+  Eigen::VectorXi indices;
+  ASSERT_EQ(tesseract::common::loadSimplePlyFile((package / "triangle.ply").string(), stored, indices), 1);
+  ASSERT_EQ(stored.size(), 3U);
+  EXPECT_EQ(stored.front().y(), 1e-6);
+  EXPECT_EQ(stored.front().x(), 1e-8);
+
+  const auto loaded = tesseract::urdf::parseMesh(output, locator, false, false);
+  ASSERT_EQ(loaded.size(), 1U);
+  EXPECT_EQ(loaded.front()->getScale(), scale);
+  ASSERT_EQ(loaded.front()->getVertices()->size(), 3U);
+  for (const auto& vertex : *loaded.front()->getVertices())
+    EXPECT_EQ(static_cast<float>(vertex.x()), 1e-5F);
+}
+
 TEST(TesseractURDFUnit, write_urdf_convex_mesh)  // NOLINT
 {
   const std::filesystem::path package_path = makeTempPackage("convex_pkg");

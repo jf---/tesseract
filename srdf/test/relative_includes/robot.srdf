@@ -1,0 +1,5 @@
+<robot name="abb_irb2400">
+  <kinematics_plugin_config filename="config/plugins.yaml"/>
+  <contact_managers_plugin_config filename="config/plugins.yaml"/>
+  <calibration_config filename="config/plugins.yaml"/>
+</robot>

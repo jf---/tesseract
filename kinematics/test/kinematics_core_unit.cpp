@@ -1163,6 +1163,34 @@ TEST(TesseractKinematicsUnit, KinematicGroupConstructorThrowsUnit)  // NOLINT
   }
 }
 
+TEST(TesseractKinematicsUnit, KinematicGroupValidatesUnknownTargetsDespiteAliasConflict)  // NOLINT
+{
+  using namespace tesseract::kinematics;
+  const auto graph = test_suite::getSceneGraphUR(UR5Parameters, 0, 0);
+  const tesseract::scene_graph::KDLStateSolver solver(*graph);
+  const auto state = solver.getState();
+  const auto joints = solver.getActiveJointIds();
+  auto inv = std::make_unique<EchoSeedInvKin>(joints, "base_link", std::vector<tesseract::common::LinkId>{ "tool0" });
+  const KinematicGroup group("ur5", joints, std::move(inv), *graph, state);
+  const Eigen::VectorXd seed = Eigen::VectorXd::Zero(group.numJoints());
+
+  const KinGroupIKInput tool(state.link_transforms.at("tool0"), "base_link", "tool0");
+  KinGroupIKInput alias(state.link_transforms.at("ee_link"), "base_link", "ee_link");
+  ASSERT_EQ(group.calcInvKin(KinGroupIKInputs{ tool, alias }, seed).size(), 1U);
+  alias.pose.translation().x() += 1;
+  EXPECT_TRUE(group.calcInvKin(KinGroupIKInputs{ tool, alias }, seed).empty());
+
+  const KinGroupIKInput bad_tip(tool.pose, "base_link", "unknown_tip");
+  const KinGroupIKInput bad_frame(tool.pose, "unknown_frame", "tool0");
+  for (const auto& invalid : { bad_tip, bad_frame })
+  {
+    SCOPED_TRACE(invalid.working_frame.name() + " -> " + invalid.tip_link_id.name());
+    EXPECT_THROW(group.calcInvKin(KinGroupIKInputs{ invalid, tool, alias }, seed), std::runtime_error);
+    EXPECT_THROW(group.calcInvKin(KinGroupIKInputs{ tool, invalid, alias }, seed), std::runtime_error);
+    EXPECT_THROW(group.calcInvKin(KinGroupIKInputs{ tool, alias, invalid }, seed), std::runtime_error);
+  }
+}
+
 TEST(TesseractKinematicsUnit, KinematicGroupReorderedCalcInvKinUnit)  // NOLINT
 {
   using tesseract::common::JointId;

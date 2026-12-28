@@ -32,6 +32,7 @@
 #include <fstream>
 #include <iostream>
 #include <iomanip>
+#include <limits>
 
 namespace tesseract::common
 {
@@ -134,12 +135,12 @@ bool writeSimplePlyFile(const std::string& path,
   myfile << "end_header\n";
 
   // Add vertices
+  myfile << std::setprecision(std::numeric_limits<double>::max_digits10);
   if (vectices_color.empty())
   {
     for (const auto& v : vertices)
     {
-      myfile << std::fixed << std::setprecision(std::numeric_limits<float>::digits10 + 1) << v[0] << " " << v[1] << " "
-             << v[2] << "\n";
+      myfile << v[0] << " " << v[1] << " " << v[2] << "\n";
     }
   }
   else if (vectices_color.size() == 1)
@@ -147,8 +148,8 @@ bool writeSimplePlyFile(const std::string& path,
     const Eigen::Vector3i& default_color = vectices_color[0];
     for (const auto& v : vertices)
     {
-      myfile << std::fixed << std::setprecision(std::numeric_limits<float>::digits10 + 1) << v[0] << " " << v[1] << " "
-             << v[2] << " " << default_color[0] << " " << default_color[1] << " " << default_color[2] << "\n";
+      myfile << v[0] << " " << v[1] << " " << v[2] << " " << default_color[0] << " " << default_color[1] << " "
+             << default_color[2] << "\n";
     }
   }
   else
@@ -157,8 +158,8 @@ bool writeSimplePlyFile(const std::string& path,
     {
       const Eigen::Vector3d& v = vertices[i];
       const Eigen::Vector3i& v_color = vectices_color[i];
-      myfile << std::fixed << std::setprecision(std::numeric_limits<float>::digits10 + 1) << v[0] << " " << v[1] << " "
-             << v[2] << " " << v_color[0] << " " << v_color[1] << " " << v_color[2] << "\n";
+      myfile << v[0] << " " << v[1] << " " << v[2] << " " << v_color[0] << " " << v_color[1] << " " << v_color[2]
+             << "\n";
     }
   }
 

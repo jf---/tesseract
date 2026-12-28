@@ -242,6 +242,7 @@ void KinematicGroup::calcInvKin(IKSolutions& solutions,
 {
   // Convert to IK Inputs
   tesseract::common::LinkIdTransformMap ik_inputs;
+  bool conflicting_targets = false;
   for (const auto& tip_link_pose : tip_link_poses)
   {
     // Check that the specified pose working frame exists in the list of identified working frames
@@ -268,6 +269,10 @@ void KinematicGroup::calcInvKin(IKSolutions& solutions,
       throw std::runtime_error(ss.str());
     }
 
+    // Even after a conflict, validate every remaining working frame and tip link.
+    if (conflicting_targets)
+      continue;
+
     // Check that the orientation component of the specified pose is orthogonal
     assert(std::abs(1.0 - tip_link_pose.pose.matrix().determinant()) < 1e-6);  // NOLINT
 
@@ -292,8 +297,11 @@ void KinematicGroup::calcInvKin(IKSolutions& solutions,
     // Rigidly attached links must agree in the solver's tip frame.
     const auto [it, inserted] = ik_inputs.emplace(ik_solver_tip_link, wf_to_tl);
     if (!inserted && !tesseract::common::almostEqualRelativeAndAbs(it->second, wf_to_tl))
-      return;
+      conflicting_targets = true;
   }
+
+  if (conflicting_targets)
+    return;
 
   const long num_sol = static_cast<long>(solutions.size());
 
