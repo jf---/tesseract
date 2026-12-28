@@ -1535,6 +1535,10 @@ void updateCastShapeTransforms(btCollisionShape* shape,
                                const btTransform& tf2,
                                const btTransform& shape_tf)
 {
+  // A prevalidated stationary plane has no cast hull, including inside a compound.
+  if (shape->getShapeType() == STATIC_PLANE_PROXYTYPE)
+    return;
+
   if (btBroadphaseProxy::isConvex(shape->getShapeType()))
   {
     assert(dynamic_cast<CastHullShape*>(shape) != nullptr);

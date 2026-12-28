@@ -455,6 +455,42 @@ TEST(TesseractPlaneContactUnit, BulletCastSimpleSweptPlane)  // NOLINT
   runCastSweptPlaneTest(checker);
 }
 
+TEST(TesseractPlaneContactUnit, StationaryPlaneAndRefusedBatch)  // NOLINT
+{
+  using namespace tesseract::common;
+  BulletCastBVHManager bvh;
+  BulletCastSimpleManager simple;
+  for (ContinuousContactManager* manager : std::vector<ContinuousContactManager*>{ &bvh, &simple })
+  {
+    SCOPED_TRACE(manager->getName());
+    addLink(*manager, "plane_link", makePlane());
+    addLink(*manager, "probe_link", std::make_shared<tesseract::geometry::Sphere>(PROBE_RADIUS));
+    manager->setActiveCollisionObjects({ "plane_link", "probe_link" });
+    const auto plane = translation(0, 0, PLANE_LINK_Z);
+    const auto clear = translation(0, 0, PLANE_Z + PROBE_RADIUS + APART_GAP);
+    const auto hit = translation(0, 0, PLANE_Z + PROBE_RADIUS + OVERLAP_GAP);
+    manager->setCollisionObjectsTransform("plane_link", plane);
+    manager->setCollisionObjectsTransform("probe_link", clear, hit);
+    ASSERT_FALSE(contacts(*manager, MARGIN).empty());
+    manager->setCollisionObjectsTransform("probe_link", clear);
+    EXPECT_TRUE(contacts(*manager, MARGIN).empty());
+
+    const std::vector<LinkId> ids{ "probe_link", "plane_link" };
+    const VectorIsometry3d starts{ hit, plane };
+    const VectorIsometry3d ends{ hit, clear };
+    EXPECT_THROW(manager->setCollisionObjectsTransform(ids, starts, ends), std::runtime_error);
+    EXPECT_TRUE(manager->getCollisionObjectsTransform("probe_link").isApprox(clear, TOL));
+    EXPECT_TRUE(manager->getCollisionObjectsTransform("plane_link").isApprox(plane, TOL));
+
+    const LinkIdTransformMap first{ { "probe_link", hit }, { "plane_link", plane } };
+    const LinkIdTransformMap wrong{ { "probe_link", hit }, { "unknown", plane } };
+    EXPECT_THROW(manager->setCollisionObjectsTransform(first, wrong), std::runtime_error);
+    EXPECT_TRUE(manager->getCollisionObjectsTransform("probe_link").isApprox(clear, TOL));
+    EXPECT_NO_THROW(manager->setCollisionObjectsTransform(first, first));
+    EXPECT_FALSE(contacts(*manager, MARGIN).empty());
+  }
+}
+
 TEST(TesseractPlaneContactUnit, BulletPolygonMeshRefused)  // NOLINT
 {
   BulletDiscreteBVHManager discrete_bvh;

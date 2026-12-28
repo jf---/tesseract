@@ -38,6 +38,7 @@
  */
 
 #include <tesseract/collision/bullet/bullet_cast_bvh_manager.h>
+#include "bullet_cast_validation.h"
 #include <tesseract/common/contact_allowed_validator.h>
 #include <tesseract/common/utils.h>
 
@@ -343,6 +344,13 @@ void BulletCastBVHManager::setCollisionObjectsTransform(const tesseract::common:
   auto it = link2cow_.find(id);
   if (it != link2cow_.end())
   {
+    // A single pose also clears a previous sweep, even at the same start pose.
+    if (it->second->m_collisionFilterGroup == btBroadphaseProxy::KinematicFilter)
+    {
+      setCollisionObjectsTransform(id, pose, pose);
+      return;
+    }
+
     COW::Ptr& cow = it->second;
 
     // Note: If the transform has not changed do not update to prevent unnecessary broadphase AABB updates
@@ -382,7 +390,8 @@ void BulletCastBVHManager::setCollisionObjectsTransform(const tesseract::common:
   {
     COW::Ptr& cow = it->second;
     assert(cow->m_collisionFilterGroup == btBroadphaseProxy::KinematicFilter);
-    checkSweepable(*cow);
+    if (pose1.matrix() != pose2.matrix())
+      checkSweepable(*cow);
 
     btTransform tf1 = convertEigenToBt(pose1);
     btTransform tf2 = convertEigenToBt(pose2);
@@ -405,14 +414,18 @@ void BulletCastBVHManager::setCollisionObjectsTransform(const tesseract::common:
 void BulletCastBVHManager::setCollisionObjectsTransform(const tesseract::common::LinkIdTransformMap& pose1,
                                                         const tesseract::common::LinkIdTransformMap& pose2)
 {
-  assert(pose1.size() == pose2.size());
-  for (const auto& [id, tf1] : pose1)
-  {
-    auto it2 = pose2.find(id);
-    assert(it2 != pose2.end());
-    if (it2 != pose2.end())
-      setCollisionObjectsTransform(id, tf1, it2->second);  // inner call no-ops for a non-object id
-  }
+  validateCastBatch(link2castcow_, pose1, pose2);
+  for (const auto& [id, start] : pose1)
+    setCollisionObjectsTransform(id, start, pose2.at(id));
+}
+
+void BulletCastBVHManager::setCollisionObjectsTransform(const std::vector<tesseract::common::LinkId>& ids,
+                                                        const tesseract::common::VectorIsometry3d& pose1,
+                                                        const tesseract::common::VectorIsometry3d& pose2)
+{
+  validateCastBatch(link2castcow_, ids, pose1, pose2);
+  for (std::size_t i = 0; i < ids.size(); ++i)
+    setCollisionObjectsTransform(ids[i], pose1[i], pose2[i]);
 }
 
 const std::vector<tesseract::common::LinkId>& BulletCastBVHManager::getCollisionObjects() const
