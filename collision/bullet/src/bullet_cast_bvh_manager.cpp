@@ -161,7 +161,8 @@ bool BulletCastBVHManager::removeCollisionObject(const tesseract::common::LinkId
   const auto removed = extractCollisionObject(id);
   if (removed.empty())
     return false;
-  active_.erase(removed.key());
+  if (active_.erase(removed.key()) != 0 && active_.empty())
+    setActiveCollisionObjects({});
   return true;
 }
 
@@ -195,6 +196,7 @@ bool BulletCastBVHManager::removeCollisionObjects(const std::vector<tesseract::c
   std::unordered_set<tesseract::common::LinkId> removed;
   removed.reserve(ids.size());
 
+  const bool had_active_links = !active_.empty();
   bool success{ true };
   for (const auto& id : ids)
   {
@@ -231,6 +233,8 @@ bool BulletCastBVHManager::removeCollisionObjects(const std::vector<tesseract::c
                      [&removed](const tesseract::common::LinkId& id) { return removed.find(id) != removed.end(); }),
       collision_objects_.end());
 
+  if (had_active_links && active_.empty())
+    setActiveCollisionObjects({});
   return success;
 }
 

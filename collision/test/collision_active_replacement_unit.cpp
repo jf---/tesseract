@@ -146,6 +146,86 @@ void checkActiveMembership()
   checkExplicitRemoval<Manager>();
   checkBorrowedArguments<Manager>();
 }
+
+template <typename Manager>
+void checkSurvivors(Manager& manager, const std::vector<LinkId>& order, double separation_m)
+{
+  EXPECT_TRUE(manager.getActiveCollisionObjects().empty());
+  EXPECT_EQ(manager.getCollisionObjects(), order);
+  ContactResultMap results;
+  manager.contactTest(results, ContactRequest(ContactTestType::ALL));
+  ASSERT_EQ(results.count(), 1);
+  const auto pair = results.find(tesseract::common::LinkIdPair("b", "c"));
+  ASSERT_NE(pair, results.end());
+  ASSERT_EQ(pair->second.size(), 1U);
+  EXPECT_NEAR(pair->second.front().distance, separation_m - 2 * RADIUS_M, DISTANCE_TOL_M);
+}
+
+template <typename Manager>
+class ActiveRemovalUnit : public testing::Test
+{
+};
+using RemovalManagers = testing::Types<BulletDiscreteSimpleManager,
+                                       BulletDiscreteBVHManager,
+                                       BulletCastSimpleManager,
+                                       BulletCastBVHManager,
+                                       FCLDiscreteBVHManager>;
+TYPED_TEST_SUITE(ActiveRemovalUnit, RemovalManagers);
+
+TYPED_TEST(ActiveRemovalUnit, LastNamedLink)  // NOLINT
+{
+  const auto b = sphere("b", 0);
+  const auto c = sphere("c", SEPARATION_M);
+  TypeParam fresh;
+  ASSERT_TRUE(fresh.addCollisionObjects({ b, c }));
+  checkSurvivors(fresh, { "b", "c" }, SEPARATION_M);
+
+  for (bool bulk : { false, true })
+  {
+    SCOPED_TRACE(bulk ? "removeCollisionObjects" : "removeCollisionObject");
+    TypeParam manager;
+    manager.setActiveCollisionObjects({ "a" });
+    ASSERT_TRUE(manager.addCollisionObjects({ sphere("a", 4), b, c }));
+    ContactResultMap before;
+    manager.contactTest(before, ContactRequest(ContactTestType::ALL));
+    EXPECT_TRUE(before.empty());
+
+    ASSERT_TRUE(bulk ? manager.removeCollisionObjects({ "a" }) : manager.removeCollisionObject("a"));
+    checkSurvivors(manager, { "b", "c" }, SEPARATION_M);
+    checkSurvivors(*manager.clone(), { "b", "c" }, SEPARATION_M);
+    manager.setActiveCollisionObjects({});
+    checkSurvivors(manager, { "b", "c" }, SEPARATION_M);
+  }
+}
+
+TYPED_TEST(ActiveRemovalUnit, PartialBatch)  // NOLINT
+{
+  for (const auto& ids : { std::vector<LinkId>{ "missing", "a" }, std::vector<LinkId>{ "a", "a" } })
+  {
+    SCOPED_TRACE(ids.front().name());
+    TypeParam manager;
+    manager.setActiveCollisionObjects({ "a", "d" });
+    auto off = sphere("off", RADIUS_M);
+    off.enabled = false;
+    ASSERT_TRUE(manager.addCollisionObjects({ sphere("a", 4), sphere("b", 0), off, sphere("d", -4), sphere("c", 0) }));
+    // A positive gap checks that both the link pose and the pair margin survive.
+    Eigen::Isometry3d pose = Eigen::Isometry3d::Identity();
+    pose.translation().x() = 2 * RADIUS_M + 0.125;
+    manager.setCollisionObjectsTransform("c", pose);
+    manager.setCollisionMarginPair("b", "c", 0.25);
+
+    EXPECT_FALSE(manager.removeCollisionObjects({ "missing", "d" }));
+    EXPECT_EQ(manager.getActiveCollisionObjects(), std::unordered_set<LinkId>{ "a" });
+    ContactResultMap before;
+    manager.contactTest(before, ContactRequest(ContactTestType::ALL));
+    EXPECT_TRUE(before.empty());
+
+    EXPECT_FALSE(manager.removeCollisionObjects(ids));
+    checkSurvivors(manager, { "b", "off", "c" }, pose.translation().x());
+    EXPECT_FALSE(manager.isCollisionObjectEnabled("off"));
+    EXPECT_DOUBLE_EQ(manager.getCollisionMarginData().getCollisionMargin("b", "c"), 0.25);
+  }
+}
 }  // namespace
 
 TEST(ActiveReplacementUnit, BulletDiscreteSimple)  // NOLINT

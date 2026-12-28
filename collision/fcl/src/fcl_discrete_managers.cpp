@@ -181,7 +181,8 @@ bool FCLDiscreteBVHManager::removeCollisionObject(const tesseract::common::LinkI
   const auto removed = extractCollisionObject(id);
   if (removed.empty())
     return false;
-  active_.erase(removed.key());
+  if (active_.erase(removed.key()) != 0 && active_.empty())
+    setActiveCollisionObjects({});
   return true;
 }
 
@@ -221,9 +222,12 @@ fcl_internal::Link2COW::node_type FCLDiscreteBVHManager::extractCollisionObject(
 bool FCLDiscreteBVHManager::removeCollisionObjects(const std::vector<tesseract::common::LinkId>& ids)
 {
   const auto requested = ids.size();
+  const bool had_active_links = !active_.empty();
   const auto removed = unregisterCollisionObjects(ids);
   for (const auto& id : removed)
     active_.erase(id);
+  if (had_active_links && active_.empty())
+    setActiveCollisionObjects({});
   // Missing or repeated IDs each leave fewer distinct removals than requests.
   return removed.size() == requested;
 }

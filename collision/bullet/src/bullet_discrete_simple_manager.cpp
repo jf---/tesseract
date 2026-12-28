@@ -140,7 +140,8 @@ bool BulletDiscreteSimpleManager::removeCollisionObject(const tesseract::common:
   const auto removed = extractCollisionObject(id);
   if (removed.empty())
     return false;
-  active_.erase(removed.key());
+  if (active_.erase(removed.key()) != 0 && active_.empty())
+    setActiveCollisionObjects({});
   return true;
 }
 
