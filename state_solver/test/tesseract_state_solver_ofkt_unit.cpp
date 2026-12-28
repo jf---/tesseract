@@ -1,6 +1,7 @@
 #include <tesseract/common/macros.h>
 TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 #include <gtest/gtest.h>
+#include <limits>
 #include <unordered_set>
 #include <thread>
 #include <atomic>
@@ -197,6 +198,63 @@ TEST(TesseractStateSolverUnit, OFKTMoveLinkUnit)  // NOLINT
 TEST(TesseractStateSolverUnit, OFKTReplaceJointUnit)  // NOLINT
 {
   test_suite::runReplaceJointTest<OFKTStateSolver>();
+}
+
+TEST(TesseractStateSolverUnit, OFKTReplaceActiveJointUnit)  // NOLINT
+{
+  for (const auto type : { JointType::PRISMATIC, JointType::REVOLUTE, JointType::CONTINUOUS })
+  {
+    SCOPED_TRACE(type);
+    Joint joint("motion");
+    joint.type = type;
+    joint.parent_link_id = "world";
+    joint.child_link_id = "carriage";
+    joint.axis = Eigen::Vector3d::UnitX();
+    joint.limits = std::make_shared<JointLimits>(-1, 1, 1, 1, 1, 1);
+    Joint child = joint.clone("child");
+    child.parent_link_id = "carriage";
+    child.child_link_id = "tip";
+
+    OFKTStateSolver updated(joint.parent_link_id);
+    ASSERT_TRUE(updated.addLink(Link("carriage"), joint));
+    ASSERT_TRUE(updated.addLink(Link("tip"), child));
+    const Eigen::Vector2d q(0.1, 0.2);
+    updated.setState(q);
+
+    joint.axis = 2 * Eigen::Vector3d::UnitY();
+    joint.limits = std::make_shared<JointLimits>(-0.5, 0.5, 1, 2, 3, 4);
+    ASSERT_TRUE(updated.replaceJoint(joint));
+
+    OFKTStateSolver fresh(joint.parent_link_id);
+    ASSERT_TRUE(fresh.addLink(Link("carriage"), joint));
+    ASSERT_TRUE(fresh.addLink(Link("tip"), child));
+    fresh.setState(q);
+    EXPECT_EQ(updated.getActiveJointIds(), fresh.getActiveJointIds());
+    EXPECT_EQ(updated.getState().joints, fresh.getState().joints);
+    EXPECT_EQ(updated.getLinkTransform("tip").matrix(), fresh.getLinkTransform("tip").matrix());
+    EXPECT_EQ(updated.getJacobian(q, "tip"), fresh.getJacobian(q, "tip"));
+    const auto actual = updated.getLimits();
+    const auto expected = fresh.getLimits();
+    EXPECT_EQ(actual.joint_limits, expected.joint_limits);
+    EXPECT_EQ(actual.velocity_limits, expected.velocity_limits);
+    EXPECT_EQ(actual.acceleration_limits, expected.acceleration_limits);
+    EXPECT_EQ(actual.jerk_limits, expected.jerk_limits);
+
+    joint.limits->upper = 0.25;
+    ASSERT_TRUE(updated.replaceJoint(joint));
+    EXPECT_EQ(updated.getLimits().joint_limits(0, 1), joint.limits->upper);
+
+    const auto previous = updated.getLinkTransform("tip");
+    joint.axis.setZero();
+    EXPECT_FALSE(updated.replaceJoint(joint));
+    joint.axis = Eigen::Vector3d::UnitX();
+    joint.axis.x() = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_FALSE(updated.replaceJoint(joint));
+    joint.axis = Eigen::Vector3d::UnitX();
+    joint.limits.reset();
+    EXPECT_FALSE(updated.replaceJoint(joint));
+    EXPECT_EQ(updated.getLinkTransform("tip").matrix(), previous.matrix());
+  }
 }
 
 TEST(TesseractStateSolverUnit, OFKTChangeJointLimitsUnit)  // NOLINT

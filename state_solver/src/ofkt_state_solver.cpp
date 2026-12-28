@@ -30,6 +30,7 @@
 #include <tesseract/common/macros.h>
 TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 #include <boost/graph/depth_first_search.hpp>
+#include <cmath>
 TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
 #include <tesseract/common/logging.h>
@@ -632,6 +633,27 @@ bool OFKTStateSolver::replaceJoint(const Joint& joint)
     return false;
   }
 
+  if (joint.type != JointType::FIXED && joint.type != JointType::FLOATING)
+  {
+    if (joint.type != JointType::REVOLUTE && joint.type != JointType::CONTINUOUS && joint.type != JointType::PRISMATIC)
+    {
+      TESSERACT_LOG_ERROR("OFKTStateSolver, unsupported replacement joint type for '{}'!", joint.getName());
+      return false;
+    }
+    if (!joint.limits)
+    {
+      TESSERACT_LOG_ERROR("OFKTStateSolver, replacement joint '{}' requires limits!", joint.getName());
+      return false;
+    }
+    // Both the in-place and reparenting paths normalize the axis using its Euclidean norm.
+    const double axis_norm = joint.axis.norm();
+    if (!std::isfinite(axis_norm) || axis_norm == 0)
+    {
+      TESSERACT_LOG_ERROR("OFKTStateSolver, invalid axis of replacement joint '{}'!", joint.getName());
+      return false;
+    }
+  }
+
   std::vector<JointLimits::ConstPtr> new_joint_limits;
   replaceJointHelper(new_joint_limits, joint);
   addNewJointLimits(new_joint_limits);
@@ -1128,6 +1150,14 @@ void OFKTStateSolver::moveLinkHelper(std::vector<std::shared_ptr<const JointLimi
   update(replaced_node.get(), true);
 }
 
+static void setJointLimitsRow(tesseract::common::KinematicLimits& limits, Eigen::Index row, const JointLimits& joint)
+{
+  limits.joint_limits.row(row) << joint.lower, joint.upper;
+  limits.velocity_limits.row(row) << -joint.velocity, joint.velocity;
+  limits.acceleration_limits.row(row) << -joint.acceleration, joint.acceleration;
+  limits.jerk_limits.row(row) << -joint.jerk, joint.jerk;
+}
+
 void OFKTStateSolver::replaceJointHelper(std::vector<std::shared_ptr<const JointLimits>>& new_joint_limits,
                                          const Joint& joint)
 {
@@ -1136,14 +1166,28 @@ void OFKTStateSolver::replaceJointHelper(std::vector<std::shared_ptr<const Joint
 
   if (n->getType() == joint.type && n->getParent()->getLinkId() == joint.parent_link_id)
   {
-    n->getParent()->removeChild(n.get());
     n->setStaticTransformation(joint.parent_to_joint_origin_transform);
-    if (n->getType() == JointType::FLOATING)
+    if (joint.type == JointType::FLOATING)
       current_state_.floating_joints[jid] = joint.parent_to_joint_origin_transform;
+    else if (joint.type != JointType::FIXED)
+    {
+      // Recompute the motion at the stored joint value without changing the active joint order.
+      const auto set_axis = [&joint](auto& node, Eigen::Index offset) {
+        node.axis_ = joint.axis.normalized();
+        node.local_twist_.segment(offset, 3) = node.axis_;
+        node.computeAndStoreLocalTransformation();
+      };
+      if (joint.type == JointType::PRISMATIC)
+        set_axis(static_cast<OFKTPrismaticNode&>(*n), 0);
+      else if (joint.type == JointType::REVOLUTE)
+        set_axis(static_cast<OFKTRevoluteNode&>(*n), 3);
+      else if (joint.type == JointType::CONTINUOUS)
+        set_axis(static_cast<OFKTContinuousNode&>(*n), 3);
 
-    OFKTNode* new_parent = link_map_[joint.parent_link_id];
-    n->setParent(new_parent);
-    new_parent->addChild(n.get());
+      const auto it = std::find(active_joint_ids_.begin(), active_joint_ids_.end(), jid);
+      assert(it != active_joint_ids_.end());
+      setJointLimitsRow(limits_, std::distance(active_joint_ids_.begin(), it), *joint.limits);
+    }
   }
   else
   {
@@ -1375,17 +1419,7 @@ void OFKTStateSolver::addNewJointLimits(const std::vector<std::shared_ptr<const 
 
     long cnt = limits_.joint_limits.rows();
     for (const auto& limits : new_joint_limits)
-    {
-      l.joint_limits(cnt, 0) = limits->lower;
-      l.joint_limits(cnt, 1) = limits->upper;
-      l.velocity_limits(cnt, 0) = -limits->velocity;
-      l.velocity_limits(cnt, 1) = limits->velocity;
-      l.acceleration_limits(cnt, 0) = -limits->acceleration;
-      l.acceleration_limits(cnt, 1) = limits->acceleration;
-      l.jerk_limits(cnt, 0) = -limits->jerk;
-      l.jerk_limits(cnt, 1) = limits->jerk;
-      ++cnt;
-    }
+      setJointLimitsRow(l, cnt++, *limits);
     limits_ = l;
   }
 }
