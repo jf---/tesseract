@@ -28,6 +28,7 @@ TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 #include <iomanip>
 TESSERACT_COMMON_IGNORE_WARNINGS_POP
 
+#include <tesseract/collision/common.h>
 #include <tesseract/collision/contact_result_validator.h>
 
 namespace tesseract::collision
@@ -158,7 +159,7 @@ void ContactResultMap::addInterpolatedCollisionResults(
       // Iterate over the two time values in r.cc_time
       for (size_t j = 0; j < 2; ++j)
       {
-        if (active_link_ids.find(r.link_ids[j]) != active_link_ids.end())
+        if (isLinkActive(active_link_ids, r.link_ids[j]))
         {
           // A point in time is not a sweep, so any cc_time the checker wrote describes nothing and is
           // discarded. A continuous checker given one state twice reports the midpoint of a zero length

@@ -209,9 +209,11 @@ void BulletCastSimpleManager::setCollisionObjectsTransform(const tesseract::comm
       return;
     }
 
-    btTransform tf = convertEigenToBt(pose);
+    const btTransform tf = convertEigenToBt(pose);
+    const auto& cast_cow = link2castcow_.at(id);
     it->second->setWorldTransform(tf);
-    link2castcow_[id]->setWorldTransform(tf);
+    cast_cow->setWorldTransform(tf);
+    updateCastShapeTransforms(cast_cow->getCollisionShape(), tf, tf);
   }
 }
 
@@ -246,12 +248,7 @@ void BulletCastSimpleManager::setCollisionObjectsTransform(const tesseract::comm
 
     cow->setWorldTransform(tf1);
     link2cow_[id]->setWorldTransform(tf1);
-
-    // If collision object is disabled dont proceed
-    if (cow->m_enabled)
-    {
-      updateCastShapeTransforms(cow->getCollisionShape(), tf1, tf2);
-    }
+    updateCastShapeTransforms(cow->getCollisionShape(), tf1, tf2);
   }
 }
 

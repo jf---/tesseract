@@ -873,6 +873,33 @@ TEST(TesseractCoreUnit, ContactResultsUnit)  // NOLINT
   tesseract::common::testSerialization<tesseract::collision::ContactResult>(results, "ContactResult");
 }
 
+TEST(TesseractCoreUnit, InterpolationRespectsActiveSet)  // NOLINT
+{
+  using namespace tesseract::collision;
+  const ContactResultMap::KeyType key("moving", "fixed");
+  ContactResult contact;
+  contact.link_ids = { "moving", "fixed" };
+  ContactResultMap input;
+  input.addContactResult(key, contact);
+
+  // Interpolation updates the input, so start each check with a fresh contact.
+  auto partial_input = input;
+  ContactResultMap all, partial;
+  all.addInterpolatedCollisionResults(input, 1, 1, {}, 1.0, true);
+  partial.addInterpolatedCollisionResults(partial_input, 1, 1, { "moving" }, 1.0, true);
+  const auto& both = all.at(key).at(0);
+  const auto& one = partial.at(key).at(0);
+  for (std::size_t j = 0; j < 2; ++j)
+  {
+    EXPECT_EQ(both.cc_time[j], 1.0);
+    EXPECT_EQ(both.cc_type[j], ContinuousCollisionType::CCType_Time1);
+  }
+  EXPECT_EQ(one.cc_time[0], 1.0);
+  EXPECT_EQ(one.cc_type[0], ContinuousCollisionType::CCType_Time1);
+  EXPECT_EQ(one.cc_time[1], -1.0);
+  EXPECT_EQ(one.cc_type[1], ContinuousCollisionType::CCType_None);
+}
+
 TEST(TesseractCoreUnit, ContactResultMapUnit)  // NOLINT
 {
   {  // Test construction state

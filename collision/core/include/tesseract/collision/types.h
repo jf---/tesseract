@@ -213,7 +213,7 @@ public:
    * @param sub_segment_last_index The value of @p sub_segment_index that marks the end of the segment, where a
    * contact is typed CCType_Time1. It depends on what the caller walks: a walk over n sub-states ends at n - 1,
    * while a walk over the n - 1 casts between them ends at n - 2.
-   * @param active_link_ids The set of active link IDs
+   * @param active_link_ids Active link IDs. An empty set means all links are active.
    * @param segment_dt The segment dt
    * @param point_in_time The results are a point in time rather than a swept interval, so the endpoint type is
    * forced from the index and any cc_time the checker wrote is discarded. True for a discrete checker, and

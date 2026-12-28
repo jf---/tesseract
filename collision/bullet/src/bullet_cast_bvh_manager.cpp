@@ -40,7 +40,6 @@
 #include <tesseract/collision/bullet/bullet_cast_bvh_manager.h>
 #include "bullet_cast_validation.h"
 #include <tesseract/common/contact_allowed_validator.h>
-#include <tesseract/common/utils.h>
 
 #include <algorithm>
 #include <cassert>
@@ -352,14 +351,15 @@ void BulletCastBVHManager::setCollisionObjectsTransform(const tesseract::common:
     }
 
     COW::Ptr& cow = it->second;
-
-    // Note: If the transform has not changed do not update to prevent unnecessary broadphase AABB updates
-    if (tesseract::common::almostEqualRelativeAndAbs(convertBtToEigen(cow->getWorldTransform()), pose))
+    const btTransform tf = convertEigenToBt(pose);
+    const auto& cast_cow = link2castcow_.at(id);
+    // The inactive hull can still hold a sweep starting at this exact pose.
+    updateCastShapeTransforms(cast_cow->getCollisionShape(), tf, tf);
+    if (cow->getWorldTransform() == tf)
       return;
 
-    btTransform tf = convertEigenToBt(pose);
     cow->setWorldTransform(tf);
-    link2castcow_[id]->setWorldTransform(tf);
+    cast_cow->setWorldTransform(tf);
 
     // Now update Broadphase AABB (See BulletWorld updateSingleAabb function)
     if (cow->getBroadphaseHandle() != nullptr)
@@ -399,15 +399,10 @@ void BulletCastBVHManager::setCollisionObjectsTransform(const tesseract::common:
     cow->setWorldTransform(tf1);
     link2cow_[id]->setWorldTransform(tf1);
 
-    // If collision object is disabled dont proceed
-    if (cow->m_enabled)
-    {
-      updateCastShapeTransforms(cow->getCollisionShape(), tf1, tf2);
-
-      // Now update Broadphase AABB (See BulletWorld updateSingleAabb function)
-      if (cow->getBroadphaseHandle() != nullptr)
-        updateBroadphaseAABB(cow, broadphase_, dispatcher_);
-    }
+    // Disabled objects must have current motion and bounds when re-enabled.
+    updateCastShapeTransforms(cow->getCollisionShape(), tf1, tf2);
+    if (cow->getBroadphaseHandle() != nullptr)
+      updateBroadphaseAABB(cow, broadphase_, dispatcher_);
   }
 }
 

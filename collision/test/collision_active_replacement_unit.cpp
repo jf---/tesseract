@@ -226,6 +226,32 @@ TYPED_TEST(ActiveRemovalUnit, PartialBatch)  // NOLINT
     EXPECT_DOUBLE_EQ(manager.getCollisionMarginData().getCollisionMargin("b", "c"), 0.25);
   }
 }
+
+TEST(FCLActiveRemovalUnit, PairMarginBeforeAdd)  // NOLINT
+{
+  FCLDiscreteBVHManager manager;
+  manager.setActiveCollisionObjects({ "a", "d" });
+  manager.setCollisionMarginPair("b", "c", 0.25);
+  auto off = sphere("off", RADIUS_M);
+  off.enabled = false;
+  ASSERT_TRUE(manager.addCollisionObjects({ sphere("a", 4), sphere("b", 0), off, sphere("d", -4), sphere("c", 0) }));
+  Eigen::Isometry3d pose = Eigen::Isometry3d::Identity();
+  pose.translation().x() = 2 * RADIUS_M + 0.125;
+  manager.setCollisionObjectsTransform("c", pose);
+
+  EXPECT_FALSE(manager.removeCollisionObjects({ "missing", "d" }));
+  ContactResultMap before;
+  manager.contactTest(before, ContactRequest(ContactTestType::ALL));
+  EXPECT_TRUE(before.empty());
+
+  EXPECT_FALSE(manager.removeCollisionObjects({ "missing", "a" }));
+  ContactResultMap after;
+  manager.contactTest(after, ContactRequest(ContactTestType::ALL));
+  ASSERT_EQ(after.count(), 1);
+  const auto& contacts = after.at(tesseract::common::LinkIdPair("b", "c"));
+  ASSERT_EQ(contacts.size(), 1U);
+  EXPECT_EQ(contacts.front().distance, 0.125);
+}
 }  // namespace
 
 TEST(ActiveReplacementUnit, BulletDiscreteSimple)  // NOLINT

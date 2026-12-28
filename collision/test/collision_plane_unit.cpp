@@ -475,6 +475,21 @@ TEST(TesseractPlaneContactUnit, StationaryPlaneAndRefusedBatch)  // NOLINT
     manager->setCollisionObjectsTransform("probe_link", clear);
     EXPECT_TRUE(contacts(*manager, MARGIN).empty());
 
+    // The inactive probe still owns the cast hull that will be used on reactivation.
+    manager->setCollisionObjectsTransform("probe_link", clear, hit);
+    ASSERT_FALSE(contacts(*manager, MARGIN).empty());
+    manager->setActiveCollisionObjects({ "plane_link" });
+    manager->setCollisionObjectsTransform("probe_link", clear);
+    manager->setActiveCollisionObjects({ "plane_link", "probe_link" });
+    EXPECT_TRUE(contacts(*manager, MARGIN).empty());
+
+    manager->setCollisionObjectsTransform("probe_link", clear, hit);
+    ASSERT_FALSE(contacts(*manager, MARGIN).empty());
+    ASSERT_TRUE(manager->disableCollisionObject("probe_link"));
+    manager->setCollisionObjectsTransform("probe_link", clear);
+    ASSERT_TRUE(manager->enableCollisionObject("probe_link"));
+    EXPECT_TRUE(contacts(*manager, MARGIN).empty());
+
     const std::vector<LinkId> ids{ "probe_link", "plane_link" };
     const VectorIsometry3d starts{ hit, plane };
     const VectorIsometry3d ends{ hit, clear };

@@ -2,6 +2,7 @@
 TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
 #include <gtest/gtest.h>
 #include <Eigen/Geometry>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -140,6 +141,48 @@ Eigen::Isometry3d translated(double x)
   return tf;
 }
 }  // namespace
+
+TEST(TesseractCollisionBatchedTransformUnit, BulletBVHExactStaticPoseUpdate)  // NOLINT
+{
+  const auto check = [](auto& checker) {
+    SCOPED_TRACE(checker.getName());
+    addBox(checker, "box_a");
+    addBox(checker, "box_b");
+    checker.setActiveCollisionObjects({ "box_a" });
+
+    // At the origin this displacement is exactly representable in both float and double.
+    for (double x : { 1.0, 0.0, std::numeric_limits<double>::epsilon(), 0.0 })
+    {
+      checker.setCollisionObjectsTransform("box_b", translated(x));
+      EXPECT_EQ(checker.getCollisionObjectsTransform("box_b").translation().x(), x);
+    }
+  };
+  BulletDiscreteBVHManager discrete;
+  BulletCastBVHManager cast;
+  check(discrete);
+  check(cast);
+}
+
+TEST(TesseractCollisionBatchedTransformUnit, FCLExactPoseUpdates)  // NOLINT
+{
+  using tesseract::common::LinkId;
+  const LinkId scalar("scalar");
+  const LinkId map("map");
+  const LinkId array("array");
+  for (const double x : { 0x1p-34, 0x1p-33 })
+  {
+    FCLDiscreteBVHManager checker;
+    for (const auto& id : { scalar, map, array })
+      addBox(checker, id);
+
+    const auto pose = translated(x);
+    checker.setCollisionObjectsTransform(scalar, pose);
+    checker.setCollisionObjectsTransform(tesseract::common::LinkIdTransformMap{ { map, pose } });
+    checker.setCollisionObjectsTransform(std::vector<LinkId>{ array }, tesseract::common::VectorIsometry3d{ pose });
+    for (const auto& id : { scalar, map, array })
+      EXPECT_EQ(checker.getCollisionObjectsTransform(id).translation().x(), x) << id.name();
+  }
+}
 
 // Re-setting an identical transform must be a no-op that is invisible from outside: same stored pose, same contacts.
 TEST(TesseractCollisionBatchedTransformUnit, BulletDiscreteRedundantSetIsInvisible)  // NOLINT

@@ -46,7 +46,6 @@
 #include <vector>
 #include <tesseract/collision/fcl/fcl_discrete_managers.h>
 #include <tesseract/common/contact_allowed_validator.h>
-#include <tesseract/common/utils.h>
 
 using namespace tesseract::collision::fcl_internal;
 
@@ -329,7 +328,7 @@ void FCLDiscreteBVHManager::setCollisionObjectsTransform(const tesseract::common
   {
     const Eigen::Isometry3d& cur_tf = it->second->getCollisionObjectsTransform();
     // Note: If the transform has not changed do not update to prevent unnecessary re-balancing of the BVH tree
-    if (!tesseract::common::almostEqualRelativeAndAbs(cur_tf, pose))
+    if (cur_tf.matrix() != pose.matrix())
     {
       it->second->setCollisionObjectsTransform(pose);
       if (it->second->m_collisionFilterGroup == CollisionFilterGroups::StaticFilter)
@@ -362,7 +361,7 @@ void FCLDiscreteBVHManager::setCollisionObjectsTransform(const tesseract::common
     {
       const Eigen::Isometry3d& cur_tf = it->second->getCollisionObjectsTransform();
       // Note: If the transform has not changed do not update to prevent unnecessary re-balancing of the BVH tree
-      if (!tesseract::common::almostEqualRelativeAndAbs(cur_tf, tf))
+      if (cur_tf.matrix() != tf.matrix())
       {
         it->second->setCollisionObjectsTransform(tf);
         std::vector<CollisionObjectRawPtr>& co = it->second->getCollisionObjectsRaw();
@@ -403,7 +402,7 @@ void FCLDiscreteBVHManager::setCollisionObjectsTransform(const std::vector<tesse
 
     const Eigen::Isometry3d& cur_tf = it->second->getCollisionObjectsTransform();
     // Note: If the transform has not changed do not update to prevent unnecessary re-balancing of the BVH tree
-    if (tesseract::common::almostEqualRelativeAndAbs(cur_tf, poses[i]))
+    if (cur_tf.matrix() == poses[i].matrix())
       continue;
 
     it->second->setCollisionObjectsTransform(poses[i]);
@@ -528,6 +527,10 @@ void FCLDiscreteBVHManager::addCollisionObjects(const std::vector<COW::Ptr>& cow
     fcl_co_count_ += cnt;
     link2cow_[cow->getLinkId()] = cow;
     collision_objects_.push_back(cow->getLinkId());
+
+    const double margin = collision_margin_data_.getMaxCollisionMargin(cow->getLinkId());
+    if (cow->getContactDistanceThreshold() != margin)
+      cow->setContactDistanceThreshold(margin);
 
     std::vector<CollisionObjectPtr>& objects = cow->getCollisionObjects();
     if (cow->m_collisionFilterGroup == CollisionFilterGroups::StaticFilter)

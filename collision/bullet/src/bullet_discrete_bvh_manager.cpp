@@ -39,7 +39,6 @@
 
 #include <tesseract/collision/bullet/bullet_discrete_bvh_manager.h>
 #include <tesseract/common/contact_allowed_validator.h>
-#include <tesseract/common/utils.h>
 
 #include <algorithm>
 #include <cassert>
@@ -295,11 +294,11 @@ void BulletDiscreteBVHManager::setCollisionObjectsTransform(const tesseract::com
   {
     COW::Ptr& cow = it->second;
 
-    // Note: If the transform has not changed do not update to prevent unnecessary broadphase AABB updates
-    if (tesseract::common::almostEqualRelativeAndAbs(convertBtToEigen(cow->getWorldTransform()), pose))
+    const btTransform tf = convertEigenToBt(pose);
+    if (cow->getWorldTransform() == tf)
       return;
 
-    cow->setWorldTransform(convertEigenToBt(pose));
+    cow->setWorldTransform(tf);
 
     // Update Collision Object Broadphase AABB
     updateBroadphaseAABB(cow, broadphase_, dispatcher_);
