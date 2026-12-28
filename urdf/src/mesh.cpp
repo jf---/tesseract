@@ -24,6 +24,7 @@
 
 #include <tesseract/common/macros.h>
 TESSERACT_COMMON_IGNORE_WARNINGS_PUSH
+#include <limits>
 #include <stdexcept>
 
 #include <boost/algorithm/string/classification.hpp>
@@ -134,11 +135,24 @@ tinyxml2::XMLElement* writeMesh(const std::shared_ptr<const tesseract::geometry:
   if (mesh == nullptr)
     throw std::runtime_error("Mesh is nullptr and cannot be converted to XML");
   tinyxml2::XMLElement* xml_element = doc.NewElement(MESH_ELEMENT_NAME.data());
-  Eigen::IOFormat eigen_format(Eigen::StreamPrecision, Eigen::DontAlignCols, " ", " ");
+  const auto& scale = mesh->getScale();
+  if (!scale.allFinite() || (scale.array() <= 0).any())
+    throw std::runtime_error("Mesh scale must be finite and positive");
+
+  const bool scaled = scale != Eigen::Vector3d::Ones();
+  auto file_mesh = mesh;
+  if (scaled)
+  {
+    // The importer already scaled the vertices. Store source coordinates alongside the URDF scale.
+    auto vertices = std::make_shared<tesseract::common::VectorVector3d>(*mesh->getVertices());
+    for (auto& vertex : *vertices)
+      vertex.array() /= scale.array();
+    file_mesh = std::make_shared<tesseract::geometry::PolygonMesh>(vertices, mesh->getFaces(), mesh->getFaceCount());
+  }
 
   try
   {
-    writeMeshToFile(mesh, trailingSlash(package_path) + noLeadingSlash(filename));
+    writeMeshToFile(file_mesh, trailingSlash(package_path) + noLeadingSlash(filename));
   }
   catch (...)
   {
@@ -146,10 +160,11 @@ tinyxml2::XMLElement* writeMesh(const std::shared_ptr<const tesseract::geometry:
   }
   xml_element->SetAttribute("filename", makeURDFFilePath(package_path, filename).c_str());
 
-  if (!mesh->getScale().isOnes(std::numeric_limits<double>::epsilon()))
+  if (scaled)
   {
     std::stringstream scale_string;
-    scale_string << mesh->getScale().format(eigen_format);
+    scale_string.precision(std::numeric_limits<double>::max_digits10);
+    scale_string << scale.x() << ' ' << scale.y() << ' ' << scale.z();
     xml_element->SetAttribute("scale", scale_string.str().c_str());
   }
 

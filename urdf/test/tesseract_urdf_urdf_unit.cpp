@@ -12,6 +12,8 @@ TESSERACT_COMMON_IGNORE_WARNINGS_POP
 #include <tesseract/scene_graph/joint.h>
 #include <tesseract/scene_graph/link.h>
 #include <tesseract/geometry/geometries.h>
+#include <tesseract/common/ply_io.h>
+#include <tesseract/urdf/mesh.h>
 #include <tesseract/urdf/urdf_parser.h>
 #include <tesseract/common/resource_locator.h>
 #include "tesseract_urdf_common_unit.h"
@@ -788,6 +790,45 @@ std::filesystem::path makeTempPackage(const std::string& name)
 }
 }  // namespace
 
+TEST(TesseractURDFUnit, write_mesh_scale_round_trip)  // NOLINT
+{
+  const auto package = makeTempPackage("scale_pkg");
+  const std::vector<std::filesystem::path> paths{ package.parent_path() };
+  tesseract::common::GeneralResourceLocator locator(paths);
+  const auto bounds = [](const tesseract::common::VectorVector3d& vertices) {
+    Eigen::AlignedBox3d box;
+    for (const auto& vertex : vertices)
+      box.extend(vertex);
+    return box;
+  };
+
+  for (const char* scale : { "0.5 2 4", "1 1 1", "0.123456789 1 2" })
+  {
+    SCOPED_TRACE(scale);
+    tinyxml2::XMLDocument doc;
+    auto* input = doc.NewElement("mesh");
+    input->SetAttribute("filename", "package://tesseract/support/meshes/box_2m.ply");
+    input->SetAttribute("scale", scale);
+    const auto original = tesseract::urdf::parseMesh(input, locator, false, false);
+    ASSERT_EQ(original.size(), 1U);
+    const auto before = bounds(*original.front()->getVertices());
+    const auto* output = tesseract::urdf::writeMesh(original.front(), doc, package.string(), "box.ply");
+
+    // Read the PLY independently of the URDF scale. Only the negative Y bound has an overhang.
+    tesseract::common::VectorVector3d vertices;
+    Eigen::VectorXi faces;
+    ASSERT_GT(tesseract::common::loadSimplePlyFile((package / "box.ply").string(), vertices, faces), 0);
+    EXPECT_EQ(bounds(vertices).max(), Eigen::Vector3d::Ones());
+
+    const auto loaded = tesseract::urdf::parseMesh(output, locator, false, false);
+    ASSERT_EQ(loaded.size(), 1U);
+    EXPECT_EQ(loaded.front()->getScale(), original.front()->getScale());
+    const auto after = bounds(*loaded.front()->getVertices());
+    EXPECT_EQ(after.min(), before.min());
+    EXPECT_EQ(after.max(), before.max());
+  }
+}
+
 TEST(TesseractURDFUnit, write_urdf_convex_mesh)  // NOLINT
 {
   const std::filesystem::path package_path = makeTempPackage("convex_pkg");
@@ -817,6 +858,12 @@ TEST(TesseractURDFUnit, write_urdf_convex_mesh)  // NOLINT
   sg->addJoint(joint);
 
   ASSERT_NO_THROW(tesseract::urdf::writeURDFFile(sg, package_path.string(), "convex"));  // NOLINT
+
+  tinyxml2::XMLDocument doc;
+  ASSERT_EQ(doc.LoadFile((package_path / "urdf" / "convex.urdf").string().c_str()), tinyxml2::XML_SUCCESS);
+  ASSERT_NE(doc.RootElement(), nullptr);
+  EXPECT_STREQ(doc.RootElement()->Attribute("xmlns:tesseract"), "https://github.com/tesseract-robotics/tesseract");
+  EXPECT_STREQ(doc.RootElement()->Attribute("tesseract:make_convex"), "false");
 
   // Reads back as a ConvexMesh
   const std::vector<std::filesystem::path> package_dirs{ package_path.parent_path() };
