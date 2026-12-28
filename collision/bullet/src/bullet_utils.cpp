@@ -338,8 +338,9 @@ std::shared_ptr<BulletCollisionShape> createShapePrimitive(const tesseract::geom
           std::shared_ptr<btCollisionShape> childshape = managed_shapes.at(it.getDepth());
           if (childshape == nullptr)
           {
-            childshape =
-                std::make_shared<btSphereShape>(static_cast<btScalar>(std::sqrt(2 * ((size / 2) * (size / 2)))));
+            // The farthest point of a cubic leaf is a corner, half a body diagonal away.
+            const double radius = std::sqrt(3.0) * (size / 2.0);
+            childshape = std::make_shared<btSphereShape>(static_cast<btScalar>(radius));
             // Sphere is a special case where you do not modify the margin which is internally set to the radius
             managed_shapes.at(it.getDepth()) = childshape;
           }

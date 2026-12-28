@@ -786,7 +786,7 @@ void CollisionObjectWrapper::addSphereOctreeObjects(std::size_t shape_index)
 {
   // FCL has no octree of spheres, so each occupied leaf becomes a sphere of its own, at the leaf's centre, with
   // the radius and the leaf order of the Bullet backend (bullet_utils.cpp, createShapePrimitive for an Octree):
-  // half the leaf's edge inside it, half its face diagonal around it. The leaf ordinal is reported as the
+  // half the leaf's edge inside it, half its body diagonal around it. The leaf ordinal is reported as the
   // contact's subshape id, as Bullet reports its compound child.
   const auto& geom = std::static_pointer_cast<const tesseract::geometry::Octree>(shapes_[shape_index]);
   const octomap::OcTree& octree = *geom->getOctree();
@@ -805,7 +805,7 @@ void CollisionObjectWrapper::addSphereOctreeObjects(std::size_t shape_index)
     if (sphere == nullptr)
     {
       const double half = it.getSize() / 2.0;
-      sphere = std::make_shared<fcl::Sphered>(inside ? half : std::sqrt(2.0 * half * half));
+      sphere = std::make_shared<fcl::Sphered>(inside ? half : std::sqrt(3.0) * half);
       sphere->computeLocalAABB();
     }
     addCollisionObject(shape_index, sphere, leaf_index++, Eigen::Vector3d(it.getX(), it.getY(), it.getZ()));
