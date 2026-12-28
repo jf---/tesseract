@@ -78,7 +78,11 @@ void checkTrajectorySegment(tesseract::collision::ContactResultMap& contact_resu
                             const tesseract::common::LinkIdTransformMap& state1,
                             const tesseract::collision::ContactRequest& contact_request)
 {
-  manager.setCollisionObjectsTransform(manager.getActiveCollisionObjects(), state0, state1);
+  const auto& active = manager.getActiveCollisionObjects();
+  if (active.empty())
+    manager.setCollisionObjectsTransform(manager.getCollisionObjects(), state0, state1);
+  else
+    manager.setCollisionObjectsTransform(active, state0, state1);
 
   manager.contactTest(contact_results, contact_request);
 }
@@ -88,7 +92,11 @@ void checkTrajectoryState(tesseract::collision::ContactResultMap& contact_result
                           const tesseract::common::LinkIdTransformMap& state,
                           const tesseract::collision::ContactRequest& contact_request)
 {
-  manager.setCollisionObjectsTransform(manager.getActiveCollisionObjects(), state);
+  const auto& active = manager.getActiveCollisionObjects();
+  if (active.empty())
+    manager.setCollisionObjectsTransform(manager.getCollisionObjects(), state);
+  else
+    manager.setCollisionObjectsTransform(active, state);
 
   manager.contactTest(contact_results, contact_request);
 }
@@ -98,9 +106,7 @@ void checkTrajectoryState(tesseract::collision::ContactResultMap& contact_result
                           const tesseract::common::LinkIdTransformMap& state,
                           const tesseract::collision::ContactRequest& contact_request)
 {
-  manager.setCollisionObjectsTransform(manager.getActiveCollisionObjects(), state, state);
-
-  manager.contactTest(contact_results, contact_request);
+  checkTrajectorySegment(contact_results, manager, state, state, contact_request);
 }
 
 void printContinuousDebugInfo(const std::vector<std::string>& joint_names,

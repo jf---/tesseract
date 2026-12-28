@@ -349,6 +349,69 @@ TEST(TesseractEnvironmentUtils, checkTrajectoryState)  // NOLINT
   }
 }
 
+TEST(TesseractEnvironmentUtils, emptyActiveSetUpdatesTrajectoryTransforms)  // NOLINT
+{
+  tesseract::common::GeneralResourceLocator locator;
+  auto scene_graph = getSceneGraph(locator);
+  ASSERT_NE(scene_graph, nullptr);
+  Environment env;
+  ASSERT_TRUE(env.init(*scene_graph, getSRDFModel(*scene_graph, locator)));
+
+  // Two unit boxes. Both endpoints are free, but the sweep crosses the box at the origin.
+  tesseract::common::LinkIdTransformMap overlap;
+  overlap["boxbot_link"] = Eigen::Isometry3d::Identity();
+  overlap["test_box_link"] = Eigen::Isometry3d::Identity();
+  overlap["test_box_link"].translation().x() = 0.5;
+  auto start = overlap;
+  auto finish = overlap;
+  start["test_box_link"].translation().y() = 2;
+  finish["test_box_link"].translation().y() = -2;
+
+  const ContactRequest request;
+  const auto check_states = [&](auto& manager) {
+    const auto collides = [&](const auto& state) {
+      ContactResultMap contacts;
+      checkTrajectoryState(contacts, manager, state, request);
+      return !contacts.empty();
+    };
+    manager.setActiveCollisionObjects({ "test_box_link" });
+    EXPECT_TRUE(collides(overlap));
+    EXPECT_FALSE(collides(start));
+    manager.setActiveCollisionObjects({ "boxbot_link" });
+    EXPECT_FALSE(collides(overlap));  // test_box_link is static at y = 2
+    manager.setActiveCollisionObjects({});
+    EXPECT_TRUE(collides(overlap));
+    EXPECT_FALSE(collides(finish));
+    EXPECT_FALSE(collides(start));
+  };
+
+  for (const char* name : { "BulletDiscreteBVHManager", "BulletDiscreteSimpleManager", "FCLDiscreteBVHManager" })
+  {
+    SCOPED_TRACE(name);
+    auto manager = env.getDiscreteContactManager(name);
+    ASSERT_NE(manager, nullptr);
+    check_states(*manager);
+  }
+  for (const char* name : { "BulletCastBVHManager", "BulletCastSimpleManager" })
+  {
+    SCOPED_TRACE(name);
+    auto manager = env.getContinuousContactManager(name);
+    ASSERT_NE(manager, nullptr);
+    check_states(*manager);
+
+    ContactResultMap contacts;
+    manager->setActiveCollisionObjects({ "boxbot_link" });
+    checkTrajectorySegment(contacts, *manager, start, finish, request);
+    ASSERT_TRUE(contacts.empty());
+    manager->setActiveCollisionObjects({});
+    checkTrajectorySegment(contacts, *manager, start, finish, request);
+    EXPECT_FALSE(contacts.empty());
+    contacts.clear();
+    checkTrajectoryState(contacts, *manager, start, request);
+    EXPECT_TRUE(contacts.empty());  // The preceding sweep must be gone.
+  }
+}
+
 int main(int argc, char** argv)
 {
   testing::InitGoogleTest(&argc, argv);
